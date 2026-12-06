@@ -1,0 +1,14 @@
+streamlit
+groq
+llama-cloud
+langchain
+langchain-text-splitters
+langchain-huggingface
+langchain-community
+langchain-core
+sentence-transformers
+faiss-cpu
+rank-bm25
+python-dotenv
+pypdf
+pytest
