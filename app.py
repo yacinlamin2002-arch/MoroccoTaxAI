@@ -224,8 +224,8 @@ with st.sidebar:
 
     st.subheader("Historique")
     if st.session_state.chat_history:
-        for question in st.session_state.chat_history:
-            if st.button(question[:55], key=f"history_{question}", type="tertiary"):
+        for index, question in enumerate(st.session_state.chat_history):
+            if st.button(question[:55], key=f"history_{index}", type="tertiary"):
                 traiter_question(question)
     else:
         st.caption("Aucune question récente.")
