@@ -1,21 +1,12 @@
 
+import os
 from time import perf_counter
-
-from src.retrieval.hybrid_search import (
-    charger_systeme,
-    rechercher_hybride
-)
-
-from src.generation.answer_generator import (
-    generer_reponse,
-    extraire_donnees
-)
-
 
 # ============================================================
 # 1. CONFIGURATION
 # ============================================================
 
+GROQ_DIAGNOSTIC_ENV = "MOROCCOTAXAI_ALLOW_GROQ_DIAGNOSTIC"
 QUESTION_TEST = (
     "Quels sont les pouvoirs de l'administration fiscale "
     "en matière de contrôle et de vérification de comptabilité "
@@ -28,6 +19,7 @@ QUESTION_TEST = (
 # ============================================================
 
 def afficher_documents(documents):
+    from src.generation.answer_generator import extraire_donnees
 
     print("\n" + "=" * 75)
     print("DOCUMENTS JURIDIQUES RETROUVES")
@@ -87,6 +79,7 @@ def afficher_documents(documents):
 # ============================================================
 
 def verifier_articles(documents, articles_attendus):
+    from src.generation.answer_generator import extraire_donnees
 
     numeros_retrouves = set()
 
@@ -117,6 +110,8 @@ def verifier_articles(documents, articles_attendus):
 # ============================================================
 
 def tester_assistant():
+    from src.generation.answer_generator import generer_reponse
+    from src.retrieval.hybrid_search import charger_systeme, rechercher_hybride
 
     print("\n" + "=" * 75)
     print("              MOROCCOTAXAI")
@@ -239,6 +234,12 @@ def tester_assistant():
 # ============================================================
 
 if __name__ == "__main__":
+    if os.environ.get(GROQ_DIAGNOSTIC_ENV) != "1":
+        print(
+            "Diagnostic Groq désactivé. Définissez "
+            f"{GROQ_DIAGNOSTIC_ENV}=1 pour l'activer explicitement."
+        )
+        raise SystemExit(2)
 
     try:
         tester_assistant()
@@ -250,6 +251,4 @@ if __name__ == "__main__":
         print("=" * 75)
 
         print(f"Type : {type(erreur).__name__}")
-        print(f"Détail : {erreur}")
-
-        raise
+        raise SystemExit(1) from None

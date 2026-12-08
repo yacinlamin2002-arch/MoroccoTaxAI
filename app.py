@@ -1,9 +1,12 @@
-import os
+import logging
 import uuid
 
 import streamlit as st
 
-from src.generation.answer_generator import generer_reponse_detaillee
+from src.generation.answer_generator import (
+    charger_configuration_groq,
+    generer_reponse_detaillee,
+)
 from src.retrieval.hybrid_search import charger_systeme, rechercher_hybride
 
 
@@ -12,6 +15,8 @@ st.set_page_config(
     page_icon="⚖",
     layout="wide",
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 @st.cache_resource(show_spinner=False)
@@ -133,7 +138,8 @@ def traiter_question(question):
             "sources_excluded": [],
         }
 
-        if not os.getenv("GROQ_API_KEY"):
+        api_key, _ = charger_configuration_groq()
+        if not api_key:
             resultat_generation["answer"] = (
                 "La clé GROQ_API_KEY n'est pas configurée. "
                 "Ajoutez-la dans le fichier .env."
@@ -154,6 +160,9 @@ def traiter_question(question):
                         state="complete",
                     )
                 except Exception:
+                    LOGGER.exception(
+                        "Échec du chargement documentaire ou de la recherche hybride."
+                    )
                     documents = []
                     status.update(
                         label="Échec du chargement documentaire",
@@ -163,6 +172,7 @@ def traiter_question(question):
                         "La base documentaire n'a pas pu être chargée. "
                         "Vérifiez les fichiers CGI, FAISS et la configuration."
                     )
+                    st.error(resultat_generation["answer"])
 
             if documents:
                 resultat_generation = generer_reponse_detaillee(
@@ -170,7 +180,10 @@ def traiter_question(question):
                     documents,
                 )
                 reponse = resultat_generation["answer"]
-                if resultat_generation["missing_required_articles"]:
+                if (
+                    resultat_generation["missing_required_articles"]
+                    or resultat_generation.get("error_details")
+                ):
                     st.error(reponse)
                 elif not resultat_generation["sources_used"]:
                     st.warning(reponse)

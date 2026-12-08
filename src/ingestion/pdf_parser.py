@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,10 +10,6 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 PDF_PATH = ROOT_DIR / "data" / "raw" / "CGI_2026.pdf"
 OUTPUT_PATH = ROOT_DIR / "data" / "processed" / "CGI_2026.md"
 
-# Chargement des variables d'environnement
-load_dotenv(ROOT_DIR / ".env")
-LLAMA_API_KEY = os.getenv("LLAMA_CLOUD_API_KEY")
-
 
 def auditer_extraction():
     """Audit statique du Markdown sans relancer une extraction distante."""
@@ -20,8 +17,9 @@ def auditer_extraction():
     if not OUTPUT_PATH.exists():
         return {
             "existe": False,
-            "pages_marqueurs": 0,
-            "articles_titres": 0,
+            "caracteres": 0,
+            "livres": 0,
+            "titres_article": 0,
             "vide": True,
         }
 
@@ -33,22 +31,33 @@ def auditer_extraction():
         "vide": not texte.strip(),
         "livres": sum(
             1
-            for marqueur in (
-                "LIVRE PREMIER",
-                "LIVRE II",
-                "LIVRE III",
+            for ligne in texte.splitlines()
+            if re.match(
+                r"^\s{0,3}#{1,6}\s+\*{0,2}LIVRE\s+(?:PREMIER|II|III)\b",
+                ligne,
+                re.IGNORECASE,
             )
-            if marqueur in texte.upper()
         ),
-        "titres_article": texte.upper().count("ARTICLE "),
+        "titres_article": sum(
+            1
+            for ligne in texte.splitlines()
+            if re.match(
+                r"^\s{0,3}#{1,6}\s+\*{0,2}ARTICLE\b",
+                ligne,
+                re.IGNORECASE,
+            )
+        ),
     }
 
 
 def extraire_cgi():
     print("=== MOROCCOTAXAI : EXTRACTION CGI 2026 ===")
 
+    load_dotenv(ROOT_DIR / ".env", override=False)
+    llama_api_key = os.getenv("LLAMA_CLOUD_API_KEY")
+
     # Vérifications préalables
-    if not LLAMA_API_KEY:
+    if not llama_api_key:
         raise ValueError("Clé LLAMA_CLOUD_API_KEY absente du fichier .env")
 
     if not PDF_PATH.exists():
@@ -59,7 +68,7 @@ def extraire_cgi():
     print(f"PDF trouvé : {PDF_PATH.name}")
     print("Connexion à LlamaCloud...")
 
-    client = LlamaCloud(api_key=LLAMA_API_KEY)
+    client = LlamaCloud(api_key=llama_api_key)
 
     try:
         # 1. Envoyer le PDF

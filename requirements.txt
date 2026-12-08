@@ -1,5 +1,6 @@
 streamlit
 groq
+httpx
 llama-cloud
 langchain
 langchain-text-splitters

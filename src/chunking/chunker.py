@@ -1,11 +1,11 @@
-
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
-# --------------------------------------------------
-# 1. CHEMINS DU PROJET
-# --------------------------------------------------
+# ============================================================
+# 1. CONFIGURATION ET CHEMINS
+# ============================================================
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -14,110 +14,166 @@ OUTPUT_PATH = ROOT_DIR / "data" / "processed" / "cgi_chunks.jsonl"
 INVENTORY_PATH = ROOT_DIR / "data" / "processed" / "articles_inventory.txt"
 
 EDITION_YEAR = 2026
+SOURCE_FILE = "CGI_2026.pdf"
+DOCUMENT_TYPE = "cgi_main"
 
-# --------------------------------------------------
-# 2. REPERAGE DES LIVRES DU CGI
-# --------------------------------------------------
+# Suffixes d'articles reconnus dans le CGI marocain
+SUFFIXES = (
+    "BIS",
+    "TER",
+    "QUATER",
+    "QUINQUIES",
+    "SEXIES",
+    "SEPTIES",
+    "OCTIES",
+    "NONIES",
+    "DECIES",
+)
+
+SUFFIX_UNION = "|".join(SUFFIXES)
+SUFFIX_PATTERN = rf"(?:\s*({SUFFIX_UNION})\b)?"
+
+# ============================================================
+# 2. IDENTIFICATION DES LIVRES DU CGI
+# ============================================================
 
 BOOKS = [
     {
         "name": "Livre premier",
         "pattern": re.compile(
-            r"^\s{0,3}#{1,6}\s+\*{0,2}LIVRE\s+PREMIER\b",
-            re.IGNORECASE
+            r"^\s{0,3}(?:#{1,6}\s+)?\*{0,2}LIVRE\s+(?:PREMIER|I\b|1\b)\*{0,2}\s*(?:[:.\-–—]|$)",
+            re.IGNORECASE,
         ),
         "min_article": 1,
-        "max_article": 209
+        "max_article": 209,
     },
     {
         "name": "Livre II",
         "pattern": re.compile(
-            r"^\s{0,3}#{1,6}\s+\*{0,2}LIVRE\s+II\b",
-            re.IGNORECASE
+            r"^\s{0,3}(?:#{1,6}\s+)?\*{0,2}LIVRE\s+(?:II|DEUX)\*{0,2}\s*(?:[:.\-–—]|$)",
+            re.IGNORECASE,
         ),
         "min_article": 210,
-        "max_article": 248
+        "max_article": 248,
     },
     {
         "name": "Livre III",
         "pattern": re.compile(
-            r"^\s{0,3}#{1,6}\s+\*{0,2}LIVRE\s+III\b",
-            re.IGNORECASE
+            r"^\s{0,3}(?:#{1,6}\s+)?\*{0,2}LIVRE\s+(?:III|TROIS)\*{0,2}\s*(?:[:.\-–—]|$)",
+            re.IGNORECASE,
         ),
         "min_article": 249,
-        "max_article": 303
-    }
+        "max_article": 320,
+    },
 ]
 
-# --------------------------------------------------
+# ============================================================
 # 3. MARQUEURS DE FIN DU CGI PRINCIPAL
-# --------------------------------------------------
+# ============================================================
 
-# Début des dispositions transitoires
 TRANSITION_MARKER = re.compile(
-    r"^\s{0,3}#{1,6}\s+\*{0,2}III\.\s*-\s*"
-    r"Dates d[’']effet et mesures transitoires",
-    re.IGNORECASE
+    r"^\s{0,3}(?:#{1,6}\s+)?\*{0,2}(?:III\s*\.\s*[-–—]?\s*)?"
+    r"Dates?\s+d['’]effet\s+et\s+mesures\s+transitoires\b",
+    re.IGNORECASE,
 )
 
-# Début des annexes
 ANNEXES_MARKER = re.compile(
-    r"^\s{0,3}#{1,6}\s+\*{0,2}ANNEXES AU CODE GENERAL DES IMPOTS",
-    re.IGNORECASE
+    r"^\s{0,3}(?:#{1,6}\s+)?\*{0,2}ANNEXES\s+"
+    r"AU\s+CODE\s+G[EÉ]N[EÉ]RAL\s+DES\s+IMP[OÔ]TS\b",
+    re.IGNORECASE,
 )
 
-# --------------------------------------------------
-# 4. DETECTION DES TITRES D'ARTICLES
-# --------------------------------------------------
-
-ARTICLE_PATTERN = re.compile(
-    r"^\s{0,3}#{1,6}\s+\*{0,2}ARTICLE\s+"
-    r"(PREMIER|\d+)"
-    r"(?:\s+(BIS|TER|QUATER|QUINQUIES|SEXIES|SEPTIES))?"
-    r"(?:<sup[^>]*>[^<]*</sup>)?"
-    r"\s*(?:[.\-–—:]|$)",
-    re.IGNORECASE
-)
+# ============================================================
+# 4. NORMALISATION DES TITRES
+# ============================================================
 
 
-def nettoyer_titre(titre):
-    """Nettoie le titre destiné aux métadonnées."""
+def normaliser_titre(titre):
+    """
+    Normalise un titre Markdown/HTML.
 
+    IMPORTANT :
+    Le contenu des balises <sup> est conservé.
+    Exemple :
+        ARTICLE 191<sup>bis</sup>
+    devient :
+        ARTICLE 191 bis
+    """
+    if not isinstance(titre, str):
+        return ""
+
+    # Retirer les marqueurs de titres Markdown
     titre = re.sub(r"^\s*#{1,6}\s*", "", titre)
-    titre = titre.replace("**", "")
+
+    # Conserver le contenu des balises exposants
     titre = re.sub(
-        r"<sup[^>]*>[^<]*</sup>",
-        "",
+        r"<sup\b[^>]*>(.*?)</sup>",
+        r" \1 ",
         titre,
-        flags=re.IGNORECASE
+        flags=re.IGNORECASE | re.DOTALL,
     )
+
+    # Retirer les autres balises HTML
     titre = re.sub(r"<[^>]+>", "", titre)
+
+    # Retirer les marqueurs Markdown gras/italique
+    titre = titre.replace("**", "").replace("__", "")
+    titre = titre.replace("*", "").replace("_", "")
+
+    # Normaliser les espaces
+    titre = re.sub(r"\s+", " ", titre)
 
     return titre.strip()
 
 
+def nettoyer_titre(titre):
+    """Nettoie le titre destiné aux métadonnées."""
+    return normaliser_titre(titre)
+
+
+# ============================================================
+# 5. DÉTECTION DES TITRES D'ARTICLES
+# ============================================================
+
+ARTICLE_HEADER_RE = re.compile(
+    r"^ARTICLE\s+"
+    r"(PREMIER|1\s*er|\d+)"
+    + SUFFIX_PATTERN
+    + r"\s*(?:[.\-–—:]|$)",
+    re.IGNORECASE,
+)
+
+
+def est_titre_article(titre):
+    """
+    Vérifie si une ligne est un véritable titre d'article.
+    Les suffixes placés dans <sup> sont conservés.
+    """
+    titre_normalise = normaliser_titre(titre)
+    return ARTICLE_HEADER_RE.match(titre_normalise) is not None
+
+
 def extraire_numero_article(titre):
-    """Extrait le numéro et le suffixe de l'article."""
+    """
+    Extrait le numéro complet de l'article.
 
-    texte = nettoyer_titre(titre)
-
-    match = re.search(
-        r"ARTICLE\s+(PREMIER|\d+)"
-        r"(?:\s+(BIS|TER|QUATER|QUINQUIES|SEXIES|SEPTIES))?",
-        texte,
-        re.IGNORECASE
-    )
+    Exemples :
+        ARTICLE PREMIER           -> 1
+        ARTICLE 1<sup>er</sup>    -> 1
+        ARTICLE 191               -> 191
+        ARTICLE 191 bis           -> 191 bis
+        ARTICLE 191<sup>bis</sup> -> 191 bis
+    """
+    texte = normaliser_titre(titre)
+    match = ARTICLE_HEADER_RE.match(texte)
 
     if not match:
         return None
 
-    numero = match.group(1).lower()
-
-    if numero == "premier":
-        numero = "1"
+    brut = re.sub(r"\s+", "", match.group(1).lower())
+    numero = "1" if brut in {"premier", "1er"} else brut
 
     suffixe = match.group(2)
-
     if suffixe:
         numero += " " + suffixe.lower()
 
@@ -125,245 +181,255 @@ def extraire_numero_article(titre):
 
 
 def numero_principal(numero):
-    """Retourne la partie numérique du numéro."""
+    """Retourne la partie numérique du numéro d'article."""
+    if not numero:
+        return None
 
-    match = re.match(r"\d+", numero)
-
+    match = re.match(r"^\s*(\d+)", str(numero))
     if not match:
         return None
 
-    return int(match.group())
+    return int(match.group(1))
 
 
-# --------------------------------------------------
-# 5. IDENTIFICATION DES ZONES DOCUMENTAIRES
-# --------------------------------------------------
+def normaliser_numero(numero):
+    """Normalise un numéro d'article pour les comparaisons."""
+    if not numero:
+        return ""
+
+    numero = str(numero).strip().lower()
+    return re.sub(r"\s+", " ", numero)
+
+
+# ============================================================
+# 6. IDENTIFICATION DES ZONES DOCUMENTAIRES
+# ============================================================
+
 
 def identifier_livres(lignes):
+    """
+    Identifie les positions des trois livres du CGI.
 
+    La fin du CGI principal est déterminée par le premier
+    marqueur de transition ou d'annexes rencontré après le
+    début du Livre III.
+    """
     positions = {}
 
     for index, ligne in enumerate(lignes):
-
         for livre in BOOKS:
-
             if livre["pattern"].match(ligne):
+                if livre["name"] in positions:
+                    raise ValueError(
+                        f"Déclaration répétée du titre : {livre['name']} "
+                        f"(ligne {index + 1})"
+                    )
                 positions[livre["name"]] = index
 
+    # Vérifier la présence des trois livres
     for livre in BOOKS:
-
         if livre["name"] not in positions:
-            raise ValueError(
-                f"Début introuvable : {livre['name']}"
-            )
+            raise ValueError(f"Début introuvable : {livre['name']}")
+
+    # Vérifier l'ordre des livres
+    positions_ordonnees = [positions[livre["name"]] for livre in BOOKS]
+    if positions_ordonnees != sorted(positions_ordonnees):
+        raise ValueError("Les livres du CGI ne sont pas dans l'ordre attendu.")
 
     debut_livre_3 = positions["Livre III"]
-
-    # La fin du CGI principal est le premier marqueur rencontré.
     fins_possibles = []
 
     for index in range(debut_livre_3 + 1, len(lignes)):
-
-        if TRANSITION_MARKER.match(lignes[index]):
+        if TRANSITION_MARKER.match(lignes[index]) or ANNEXES_MARKER.match(lignes[index]):
             fins_possibles.append(index)
 
-        if ANNEXES_MARKER.match(lignes[index]):
-            fins_possibles.append(index)
-
-    fin_document_principal = (
-        min(fins_possibles)
-        if fins_possibles
-        else len(lignes)
-    )
+    fin_document_principal = min(fins_possibles) if fins_possibles else len(lignes)
 
     bornes = []
-
     for i, livre in enumerate(BOOKS):
-
         debut = positions[livre["name"]]
+        fin = (
+            positions[BOOKS[i + 1]["name"]]
+            if i < len(BOOKS) - 1
+            else fin_document_principal
+        )
 
-        if i < len(BOOKS) - 1:
-            fin = positions[BOOKS[i + 1]["name"]]
-        else:
-            fin = fin_document_principal
+        if fin <= debut:
+            raise ValueError(f"Bornes incorrectes pour {livre['name']}.")
 
-        bornes.append({
-            "name": livre["name"],
-            "start": debut,
-            "end": fin,
-            "min_article": livre["min_article"],
-            "max_article": livre["max_article"]
-        })
+        bornes.append(
+            {
+                "name": livre["name"],
+                "start": debut,
+                "end": fin,
+                "min_article": livre["min_article"],
+                "max_article": livre["max_article"],
+            }
+        )
 
     return bornes
 
 
-# --------------------------------------------------
-# 6. EXTRACTION DES ARTICLES
-# --------------------------------------------------
+# ============================================================
+# 7. EXTRACTION DES ARTICLES
+# ============================================================
+
 
 def construire_chunks():
+    """
+    Extrait un document par article du CGI principal.
 
+    Les articles bis, ter, quater, etc. sont identifiés
+    séparément de leur article de base.
+    """
     if not INPUT_PATH.exists():
-        raise FileNotFoundError(
-            f"Fichier introuvable : {INPUT_PATH}"
-        )
+        raise FileNotFoundError(f"Fichier introuvable : {INPUT_PATH}")
 
-    texte = INPUT_PATH.read_text(encoding="utf-8")
+    texte = INPUT_PATH.read_text(encoding="utf-8-sig")
     lignes = texte.splitlines()
 
     bornes = identifier_livres(lignes)
-
     articles = []
+    references_ignorees = []
 
     for livre in bornes:
-
         candidats = []
+        dernier_principal = None
 
         for index in range(livre["start"], livre["end"]):
-
             ligne = lignes[index]
 
-            if ARTICLE_PATTERN.match(ligne):
+            if not est_titre_article(ligne):
+                continue
 
-                numero = extraire_numero_article(ligne)
+            numero = extraire_numero_article(ligne)
+            if not numero:
+                continue
 
-                if not numero:
-                    continue
+            principal = numero_principal(numero)
+            if principal is None:
+                continue
 
-                principal = numero_principal(numero)
+            # Vérifier la cohérence avec les bornes du livre
+            if not (livre["min_article"] <= principal <= livre["max_article"]):
+                continue
 
-                if principal is None:
-                    continue
+            # Ignorer les renvois internes à un article antérieur en début de ligne
+            if dernier_principal is not None and principal < dernier_principal:
+                references_ignorees.append(
+                    {
+                        "livre": livre["name"],
+                        "ligne": index + 1,
+                        "numero": numero,
+                        "texte": ligne.strip(),
+                    }
+                )
+                continue
 
-                if not (
-                    livre["min_article"]
-                    <= principal
-                    <= livre["max_article"]
-                ):
-                    continue
-
-                candidats.append({
+            dernier_principal = principal
+            candidats.append(
+                {
                     "index": index,
                     "numero": numero,
-                    "titre": nettoyer_titre(ligne)
-                })
+                    "titre": nettoyer_titre(ligne),
+                }
+            )
 
+        # Extraire le contenu de chaque article
         for i, article in enumerate(candidats):
-
             debut = article["index"]
+            fin = candidats[i + 1]["index"] if i < len(candidats) - 1 else livre["end"]
 
-            if i < len(candidats) - 1:
-                fin = candidats[i + 1]["index"]
-            else:
-                fin = livre["end"]
-
-            contenu = "\n".join(
-                lignes[debut:fin]
-            ).strip()
-
+            contenu = "\n".join(lignes[debut:fin]).strip()
             if not contenu:
                 continue
 
-            articles.append({
-                "book": livre["name"],
-                "article_number": article["numero"],
-                "article_title": article["titre"],
-                "source_file": "CGI_2026.pdf",
-                "edition_year": EDITION_YEAR,
-                "document_type": "cgi_main",
-                "source_line_start": debut + 1,
-                "source_line_end": fin,
-                "text": contenu
-            })
-
-    return articles
-
-
-# --------------------------------------------------
-# 7. SAUVEGARDE JSONL ET INVENTAIRE
-# --------------------------------------------------
-
-def sauvegarder_chunks(articles):
-
-    OUTPUT_PATH.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    fichier_jsonl_temp = OUTPUT_PATH.with_suffix(".tmp.jsonl")
-
-    with fichier_jsonl_temp.open("w", encoding="utf-8") as fichier:
-
-        for index, article in enumerate(articles, start=1):
-
-            article["chunk_id"] = f"CGI2026_{index:04d}"
-
-            fichier.write(
-                json.dumps(article, ensure_ascii=False) + "\n"
+            articles.append(
+                {
+                    "book": livre["name"],
+                    "article_number": article["numero"],
+                    "article_title": article["titre"],
+                    "source_file": SOURCE_FILE,
+                    "edition_year": EDITION_YEAR,
+                    "document_type": DOCUMENT_TYPE,
+                    "source_line_start": debut + 1,
+                    "source_line_end": fin,
+                    "text": contenu,
+                }
             )
 
-    fichier_jsonl_temp.replace(OUTPUT_PATH)
+    # Attribuer des identifiants stables dans l'ordre d'extraction
+    for index, article in enumerate(articles, start=1):
+        article["chunk_id"] = f"CGI2026_{index:04d}"
 
-    fichier_inventaire_temp = INVENTORY_PATH.with_suffix(".tmp.txt")
-
-    with fichier_inventaire_temp.open("w", encoding="utf-8") as fichier:
-
-        fichier.write("INVENTAIRE DES ARTICLES DU CGI 2026\n")
-        fichier.write("=" * 65 + "\n\n")
-
-        for article in articles:
-
-            fichier.write(
-                f"{article['chunk_id']} | "
-                f"{article['book']} | "
-                f"Article {article['article_number']} | "
-                f"Lignes {article['source_line_start']}-"
-                f"{article['source_line_end']}\n"
-            )
-
-    fichier_inventaire_temp.replace(INVENTORY_PATH)
+    return articles, references_ignorees
 
 
-def auditer_chunks(articles):
-    """Contrôle les doublons, éditions, métadonnées et couverture principale."""
+# ============================================================
+# 8. AUDIT DES CHUNKS
+# ============================================================
+
+
+def auditer_chunks(articles, references_ignorees=None):
+    """
+    Contrôle :
+    - Les doublons de numéros complets.
+    - L'édition et la source.
+    - La couverture des articles principaux.
+    - Les suffixes.
+    - Les métadonnées.
+    - La cohérence des lignes sources.
+    """
+    references_ignorees = references_ignorees or []
 
     numeros = [
-        str(article.get("article_number") or "").strip().lower()
+        normaliser_numero(article.get("article_number"))
         for article in articles
     ]
 
-    compteurs = {}
-    for numero in numeros:
-        compteurs[numero] = compteurs.get(numero, 0) + 1
-
+    compteurs = Counter(numero for numero in numeros if numero)
     doublons = sorted(
-        numero for numero, compte in compteurs.items()
-        if numero and compte > 1
+        numero for numero, compte in compteurs.items() if compte > 1
     )
 
-    editions = sorted({
-        str(article.get("edition_year") or "")
-        for article in articles
-    })
+    editions = sorted(
+        {str(article.get("edition_year") or "") for article in articles}
+    )
+    sources = sorted(
+        {str(article.get("source_file") or "") for article in articles}
+    )
 
-    sources = sorted({
-        str(article.get("source_file") or "")
-        for article in articles
-    })
+    par_livre = {
+        livre["name"]: sum(
+            1 for article in articles if article.get("book") == livre["name"]
+        )
+        for livre in BOOKS
+    }
 
+    # Couverture des articles principaux (de 1 jusqu'au maximum détecté, min 303)
     numeriques = {
         numero_principal(numero)
         for numero in numeros
         if numero_principal(numero) is not None
     }
-
+    borne_max_couverture = max(numeriques, default=303)
     manquants_principaux = [
         str(numero)
-        for numero in range(1, 304)
+        for numero in range(1, borne_max_couverture + 1)
         if numero not in numeriques
     ]
 
+    # Inventaire des suffixes détectés
+    suffixes_regex = re.compile(rf"\s+(?:{SUFFIX_UNION})$", re.IGNORECASE)
+    articles_suffixes = sorted(
+        {
+            numero
+            for numero in numeros
+            if numero and suffixes_regex.search(numero)
+        }
+    )
+
+    # Métadonnées obligatoires
     champs_requis = {
         "chunk_id",
         "article_number",
@@ -377,78 +443,182 @@ def auditer_chunks(articles):
         "source_line_end",
     }
 
-    articles_sans_metadonnees = [
-        str(article.get("article_number") or "Inconnu")
-        for article in articles
-        if champs_requis.difference(article)
+    articles_sans_metadonnees = []
+    for article in articles:
+        manquants = champs_requis.difference(article)
+        if manquants:
+            articles_sans_metadonnees.append(
+                {
+                    "article": article.get("article_number", "Inconnu"),
+                    "champs_manquants": sorted(manquants),
+                }
+            )
+
+    # Vérification des lignes et du contenu
+    anomalies_lignes = []
+    for article in articles:
+        debut = article.get("source_line_start")
+        fin = article.get("source_line_end")
+
+        if (
+            not isinstance(debut, int)
+            or not isinstance(fin, int)
+            or debut < 1
+            or fin < debut
+            or not str(article.get("text") or "").strip()
+        ):
+            anomalies_lignes.append(article.get("article_number", "Inconnu"))
+
+    # Vérifier la validité syntaxique des numéros extraits
+    validation_numero_re = re.compile(
+        rf"\d+(?:\s+(?:{SUFFIX_UNION}))?",
+        re.IGNORECASE,
+    )
+    numeros_invalides = [
+        numero if numero else "Numéro vide"
+        for numero in numeros
+        if not numero or not validation_numero_re.fullmatch(numero)
     ]
 
     return {
+        "total": len(articles),
+        "par_livre": par_livre,
         "doublons": doublons,
         "editions": editions,
         "sources": sources,
         "manquants_principaux": manquants_principaux,
+        "articles_suffixes": articles_suffixes,
         "sans_metadonnees": articles_sans_metadonnees,
+        "anomalies_lignes": anomalies_lignes,
+        "numeros_invalides": numeros_invalides,
+        "references_ignorees": references_ignorees,
     }
 
 
-# --------------------------------------------------
-# 8. EXECUTION ET VERIFICATION
-# --------------------------------------------------
+# ============================================================
+# 9. SAUVEGARDE SÉCURISÉE
+# ============================================================
 
-def main():
 
-    print("=== MOROCCOTAXAI : CHUNKING DU CGI 2026 ===")
+def sauvegarder_chunks(articles):
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    INVENTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    articles = construire_chunks()
+    fichier_jsonl_temp = OUTPUT_PATH.with_suffix(".tmp.jsonl")
+    fichier_inventaire_temp = INVENTORY_PATH.with_suffix(".tmp.txt")
 
-    sauvegarder_chunks(articles)
-    audit = auditer_chunks(articles)
+    try:
+        with fichier_jsonl_temp.open("w", encoding="utf-8", newline="\n") as fichier:
+            for article in articles:
+                fichier.write(json.dumps(article, ensure_ascii=False) + "\n")
 
-    print("\n=== RESULTAT ===")
-    print("Nombre total d'articles détectés :", len(articles))
-    print("Éditions :", ", ".join(audit["editions"]))
-    print("Sources :", ", ".join(audit["sources"]))
+        with fichier_inventaire_temp.open(
+            "w", encoding="utf-8", newline="\n"
+        ) as fichier:
+            fichier.write("INVENTAIRE DES ARTICLES DU CGI 2026\n")
+            fichier.write("=" * 65 + "\n\n")
+
+            for article in articles:
+                fichier.write(
+                    f"{article['chunk_id']} | "
+                    f"{article['book']} | "
+                    f"Article {article['article_number']} | "
+                    f"Lignes {article['source_line_start']}-{article['source_line_end']}\n"
+                )
+
+        fichier_jsonl_temp.replace(OUTPUT_PATH)
+        fichier_inventaire_temp.replace(INVENTORY_PATH)
+
+    finally:
+        if fichier_jsonl_temp.exists():
+            fichier_jsonl_temp.unlink()
+        if fichier_inventaire_temp.exists():
+            fichier_inventaire_temp.unlink()
+
+
+# ============================================================
+# 10. AFFICHAGE DE L'AUDIT
+# ============================================================
+
+
+def afficher_audit(audit):
+    print("\n========== AUDIT DU CHUNKING ==========")
+    print("Total des articles :", audit["total"])
+    print("Éditions :", ", ".join(audit["editions"]) or "aucune")
+    print("Sources :", ", ".join(audit["sources"]) or "aucune")
     print("Doublons :", audit["doublons"] or "aucun")
     print(
         "Articles principaux potentiellement absents :",
-        audit["manquants_principaux"] or "aucun"
+        audit["manquants_principaux"] or "aucun",
+    )
+    print("Articles avec suffixes :", audit["articles_suffixes"] or "aucun")
+    print("Numéros invalides :", audit["numeros_invalides"] or "aucun")
+    print("Métadonnées manquantes :", audit["sans_metadonnees"] or "aucune")
+    print(
+        "Anomalies de lignes ou de contenu :",
+        audit["anomalies_lignes"] or "aucune",
     )
     print(
-        "Chunks sans métadonnées :",
-        audit["sans_metadonnees"] or "aucun"
+        "Citations internes ignorées :",
+        len(audit["references_ignorees"]),
     )
 
-    print("\n--- REPARTITION PAR LIVRE ---")
-
-    for livre in BOOKS:
-
-        nom = livre["name"]
-
-        total = sum(
-            1 for article in articles
-            if article["book"] == nom
-        )
-
+    print("\n========== RÉPARTITION PAR LIVRE ==========")
+    for nom, total in audit["par_livre"].items():
         print(f"{nom} : {total} articles")
 
-    print("\n--- EXEMPLES D'ARTICLES ---")
+
+# ============================================================
+# 11. EXÉCUTION PRINCIPALE
+# ============================================================
+
+
+def main():
+    print("==============================================")
+    print(" MOROCCOTAXAI - CHUNKING DU CGI 2026")
+    print("==============================================")
+
+    articles, references_ignorees = construire_chunks()
+
+    if not articles:
+        raise RuntimeError(
+            "Aucun article détecté. "
+            "Les fichiers existants ne seront pas remplacés."
+        )
+
+    audit = auditer_chunks(articles, references_ignorees)
+    afficher_audit(audit)
+
+    erreurs_bloquantes = (
+        audit["doublons"]
+        or audit["sans_metadonnees"]
+        or audit["anomalies_lignes"]
+        or audit["numeros_invalides"]
+    )
+
+    if erreurs_bloquantes:
+        raise RuntimeError(
+            "Audit échoué : sauvegarde annulée. "
+            "Corriger les anomalies avant de continuer."
+        )
+
+    sauvegarder_chunks(articles)
+
+    print("\n========== EXEMPLES D'ARTICLES ==========")
+    numeros_a_afficher = {"1", "210", "212", "213", "249", "303"}
 
     for article in articles:
-
-        if article["article_number"] in [
-            "1", "210", "212", "213", "249", "303"
-        ]:
-
+        if article["article_number"] in numeros_a_afficher:
             print(
                 f"{article['book']} | "
                 f"Article {article['article_number']} | "
                 f"{article['article_title']}"
             )
 
-    print("\n=== FICHIERS CREES ===")
+    print("\n========== FICHIERS CRÉÉS ==========")
     print("JSONL :", OUTPUT_PATH)
     print("Inventaire :", INVENTORY_PATH)
+    print("\nChunking terminé.")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ _ARTICLE_MARKER = re.compile(
     re.IGNORECASE,
 )
 _ARTICLE_REFERENCE = re.compile(
-    rf"(?P<number>\d+)(?:\s*[- ]?\s*(?P<suffix>{_SUFFIX_PATTERN}))?(?!\w)",
+    rf"(?P<number>premier|\d+)"
+    rf"(?:\s*[- ]?\s*(?P<suffix>{_SUFFIX_PATTERN}))?(?!\w)",
     re.IGNORECASE,
 )
 _LIST_SEPARATOR = re.compile(
@@ -19,11 +20,6 @@ _LIST_SEPARATOR = re.compile(
 )
 _RANGE_SEPARATOR = re.compile(
     r"\s*(?:\ba\b|\bjusqu[' ]?a\b)\s*",
-    re.IGNORECASE,
-)
-_UNMARKED_RANGE = re.compile(
-    r"(?<!\w)(?:de\s+)?(?P<start>\d+)\s*"
-    r"(?:\ba\b|\bjusqu[' ]?a\b)\s*(?P<end>\d+)(?!\w)",
     re.IGNORECASE,
 )
 
@@ -44,11 +40,13 @@ def normaliser_reference_article(reference):
     texte = re.sub(r"^(?:articles?|arts?)\.?\s*", "", texte)
     texte = re.sub(r"[\s\-]+", " ", texte).strip(" .:")
     correspondance = re.fullmatch(
-        rf"(?P<number>\d+)\s*(?P<suffix>{_SUFFIX_PATTERN})?",
+        rf"(?P<number>premier|\d+)\s*(?P<suffix>{_SUFFIX_PATTERN})?",
         texte,
     )
     if correspondance:
         numero = correspondance.group("number")
+        if numero == "premier":
+            numero = "1"
         suffixe = correspondance.group("suffix")
         return f"{numero} {suffixe}" if suffixe else numero
     return texte
@@ -91,7 +89,12 @@ def _extraire_sequence(texte, debut):
             fin = _ARTICLE_REFERENCE.match(texte, plage.end())
             if not fin:
                 break
-            if suffixe is None and fin.group("suffix") is None:
+            if (
+                numero.isdigit()
+                and fin.group("number").isdigit()
+                and suffixe is None
+                and fin.group("suffix") is None
+            ):
                 _ajouter_plage(numeros, numero, fin.group("number"))
             else:
                 _ajouter_reference(
@@ -122,12 +125,5 @@ def extraire_references_articles(texte):
         ):
             if numero not in numeros:
                 numeros.append(numero)
-
-    for plage in _UNMARKED_RANGE.finditer(texte_normalise):
-        _ajouter_plage(
-            numeros,
-            plage.group("start"),
-            plage.group("end"),
-        )
 
     return numeros

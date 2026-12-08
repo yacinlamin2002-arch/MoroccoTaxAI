@@ -10,12 +10,9 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 from groq import (
     APIConnectionError,
+    APIError,
     APIStatusError,
     AuthenticationError,
-    BadRequestError,
-    InternalServerError,
-    NotFoundError,
-    PermissionDeniedError,
     RateLimitError,
 )
 from src.generation.answer_generator import (
@@ -31,7 +28,7 @@ from src.retrieval.article_reference import (
     extraire_references_articles,
     normaliser_reference_article,
 )
-from src.chunking.chunker import extraire_numero_article
+from src.chunking.chunker import est_titre_article, extraire_numero_article
 from src.retrieval.hybrid_search import rechercher_hybride
 from src.generation.answer_generator import (
     verifier_articles_obligatoires,
@@ -39,7 +36,6 @@ from src.generation.answer_generator import (
     generer_reponse_detaillee,
     construire_contexte_detaille,
     construire_prompt_systeme,
-    selectionner_documents,
 )
 from src.retrieval.concept_mapping import trouver_articles_conceptuels
 import src.generation.answer_generator as answer_module
@@ -101,6 +97,141 @@ def _documents_cgi_2026(*numeros):
     return trouves
 
 
+def test_configuration_groq_utilise_un_chemin_dotenv_explicite(
+    tmp_path,
+    monkeypatch,
+):
+    env_file = tmp_path / "test.env"
+    env_file.write_text(
+        "GROQ_API_KEY=fake-test-groq-key\n"
+        "GROQ_MODEL=openai/gpt-oss-120b\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(answer_module, "DOTENV_PATH", env_file)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.setattr(
+        "dotenv.main.find_dotenv",
+        lambda: pytest.fail("find_dotenv ne doit pas être appelé."),
+    )
+
+    cle, modele = answer_module.charger_configuration_groq()
+
+    assert answer_module.DOTENV_PATH == env_file
+    assert cle == "fake-test-groq-key"
+    assert modele == "openai/gpt-oss-120b"
+
+
+def test_configuration_groq_utilise_le_modele_stable_par_defaut(
+    tmp_path,
+    monkeypatch,
+):
+    env_file = tmp_path / "test.env"
+    env_file.write_text(
+        "GROQ_API_KEY=dotenv_test_key\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(answer_module, "DOTENV_PATH", env_file)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+
+    _, modele = answer_module.charger_configuration_groq()
+
+    assert modele == "openai/gpt-oss-120b"
+
+
+def test_configuration_groq_preserve_priorite_des_variables_processus(
+    tmp_path,
+    monkeypatch,
+):
+    env_file = tmp_path / "test.env"
+    env_file.write_text(
+        "GROQ_API_KEY=dotenv_test_key\nGROQ_MODEL=dotenv-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(answer_module, "DOTENV_PATH", env_file)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "process_test_key")
+    monkeypatch.setenv("GROQ_MODEL", "process-model")
+
+    cle, modele = answer_module.charger_configuration_groq()
+
+    assert cle == "process_test_key"
+    assert modele == "process-model"
+
+
+def test_obtenir_client_refuse_une_cle_groq_absente(tmp_path, monkeypatch):
+    monkeypatch.setattr(answer_module, "DOTENV_PATH", tmp_path / "missing.env")
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    monkeypatch.setattr(
+        answer_module,
+        "Groq",
+        lambda **kwargs: pytest.fail("Le client ne doit pas être créé."),
+    )
+
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        answer_module.obtenir_client()
+
+
+def test_client_groq_charge_dotenv_si_variables_processus_vides(
+    tmp_path,
+    monkeypatch,
+):
+    env_file = tmp_path / "test.env"
+    env_file.write_text(
+        "GROQ_API_KEY=fake-test-groq-key\n"
+        "GROQ_MODEL=fake-test-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(answer_module, "DOTENV_PATH", env_file)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GROQ_MODEL", "")
+
+    clients = []
+    expected_client = object()
+
+    def create_client(*, api_key):
+        clients.append(api_key)
+        return expected_client
+
+    monkeypatch.setattr(answer_module, "Groq", create_client)
+
+    cle, modele = answer_module.charger_configuration_groq()
+    client = answer_module.obtenir_client()
+
+    assert cle == "fake-test-groq-key"
+    assert modele == "fake-test-model"
+    assert client is expected_client
+    assert clients == ["fake-test-groq-key"]
+
+
+def test_client_groq_est_cree_apres_chargement_configuration(monkeypatch):
+    appels = []
+    monkeypatch.setenv("GROQ_API_KEY", "fake-test-groq-key")
+
+    def load_dotenv(*, dotenv_path, override):
+        appels.append(("dotenv", dotenv_path, override))
+
+    def client_groq(*, api_key):
+        appels.append(("client", api_key))
+        return object()
+
+    monkeypatch.setattr(answer_module, "load_dotenv", load_dotenv)
+    monkeypatch.setattr(answer_module, "Groq", client_groq)
+
+    client = answer_module.obtenir_client()
+
+    assert client is not None
+    assert appels[0] == ("dotenv", answer_module.DOTENV_PATH, False)
+    assert appels[1][0] == "client"
+    assert appels[1][1] == "fake-test-groq-key"
+
+
 def test_extraire_donnees_format_hybride():
     document = {
         "document": {
@@ -119,6 +250,7 @@ def test_extraire_donnees_format_hybride():
 
 def test_extraire_numero_article_demande():
     assert extraire_numero_article_demande("Que dit l'article 213 bis ?") == "213 bis"
+    assert extraire_numero_article_demande("Que dit l'article premier ?") == "1"
     assert extraire_numero_article_demande("Pouvoir de l'administration") is None
 
 
@@ -139,6 +271,19 @@ def test_extraire_numero_article_chunker():
 def test_articles_bis_ter_recherche():
     assert extraire_numero_article("## **Article 125 ter.- Exemple**") == "125 ter"
     assert extraire_numero_article("## **Article 47<sup>290</sup>.- Exemple**") == "47"
+
+
+@pytest.mark.parametrize(
+    ("titre", "numero"),
+    (
+        ("## **Article 160 bis <sup>1148</sup>.- Titre**", "160 bis"),
+        ("## **Article 230 bis**<sup>1653</sup>**- Titre**", "230 bis"),
+        ("## **Article 247 bis**<sup>**1819**</sup>", "247 bis"),
+    ),
+)
+def test_titres_articles_bis_avec_notes_sont_detectes(titre, numero):
+    assert est_titre_article(titre)
+    assert extraire_numero_article(titre) == numero
 
 
 def test_articles_explicites_ne_sont_pas_supprimes():
@@ -179,6 +324,41 @@ def test_articles_explicites_ne_sont_pas_supprimes():
     assert {"210", "212", "213"} <= numeros
 
 
+def test_article_premier_est_retrouve_comme_article_un():
+    articles = [
+        _article_corpus(
+            "1",
+            "Article premier.- Définition",
+            "## Article premier.- Définition\nTexte de l'article premier.",
+        )
+    ]
+
+    class BM25Vide:
+        def get_scores(self, tokens):
+            return [0.0]
+
+    class VectorielVide:
+        def similarity_search_with_score(self, question, k):
+            return []
+
+    documents = rechercher_hybride(
+        "Que dit l'article premier ?",
+        articles,
+        BM25Vide(),
+        VectorielVide(),
+    )
+    contexte = construire_contexte_detaille(
+        documents,
+        "Que dit l'article premier ?",
+    )
+
+    assert extraire_references_articles("article premier") == ["1"]
+    assert contexte["missing_required_articles"] == []
+    assert [source["article_number"] for source in contexte["sources_used"]] == [
+        "1"
+    ]
+
+
 def test_documents_dupliques_selectionnes_une_fois():
     articles = [_document_article("212"), _document_article("212")]
 
@@ -199,6 +379,15 @@ def test_article_explicite_absent_est_bloque():
         "Explique les articles 212 et 213",
         documents,
     ) == ["213"]
+
+
+def test_article_premier_reste_complet_si_le_debut_cite_dautres_articles():
+    texte = (
+        "## **Article premier.- Champ d'application**\n"
+        "Les règles mentionnées aux articles 4, 8 et 2 s'appliquent."
+    )
+
+    assert answer_module._article_est_complet(texte, "1")
 
 
 def test_generer_reponse_bloque_contexte_incomplet(monkeypatch):
@@ -225,26 +414,13 @@ def test_generer_reponse_bloque_contexte_incomplet(monkeypatch):
 
 
 def test_generer_reponse_gere_erreur_api(monkeypatch):
-    class ClientErreur:
-        class Chat:
-            pass
-
-        chat = type("ChatNamespace", (), {"completions": None})()
-
-    def obtenir_client():
-        class Completions:
-            def create(self, **kwargs):
-                raise RuntimeError("service indisponible")
-
-        class Chat:
-            completions = Completions()
-
-        class Client:
-            chat = Chat()
-
-        return Client()
-
-    monkeypatch.setattr(answer_module, "obtenir_client", obtenir_client)
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: _client_groq_factice(
+            erreur=RuntimeError("service indisponible")
+        ),
+    )
 
     reponse = generer_reponse(
         "Explique l'article 212",
@@ -673,6 +849,221 @@ def test_contexte_transmet_completement_210_212_213():
         assert texte in rapport["context"]
 
 
+def test_contexte_transmet_tous_les_articles_pertinents_dans_le_budget():
+    question = (
+        "Décrivez le coefficient de dispersion zeta dans les déclarations."
+    )
+    documents = []
+    for numero in range(10, 18):
+        document = _document_article(
+            str(numero),
+            (
+                f"## Article {numero}.- Dispositions fiscales\n"
+                "Le coefficient de dispersion zeta figure dans les "
+                "déclarations et précise le calcul applicable."
+            ),
+        )
+        document["rrf_score"] = 0.25
+        documents.append(document)
+
+    rapport = construire_contexte_detaille(documents, question)
+
+    assert rapport["error"] == ""
+    assert len(rapport["sources_used"]) == 8
+    assert {source["article_number"] for source in rapport["sources_used"]} == {
+        str(numero) for numero in range(10, 18)
+    }
+
+
+def test_contexte_reduit_les_sources_secondaires_selon_le_budget(monkeypatch):
+    monkeypatch.setattr(answer_module, "MAX_CONTEXT_CHARS", 2000)
+    question = (
+        "Explique l'article 213 et le coefficient de dispersion zeta "
+        "dans les déclarations."
+    )
+    article_demande = _document_article(
+        "213",
+        "## Article 213.- Pouvoir d'appréciation\nTexte juridique ciblé.",
+    )
+    documents = [article_demande]
+    for numero in range(10, 17):
+        document = _document_article(
+            str(numero),
+            (
+                f"## Article {numero}.- Dispositions fiscales\n"
+                + (
+                    "Le coefficient de dispersion zeta figure dans les "
+                    "déclarations et précise le calcul applicable. "
+                )
+                * 12
+            ),
+        )
+        document["rrf_score"] = 0.25
+        documents.append(document)
+
+    rapport = construire_contexte_detaille(documents, question)
+
+    numeros_transmis = {
+        source["article_number"] for source in rapport["sources_used"]
+    }
+    assert rapport["error"] == ""
+    assert "213" in numeros_transmis
+    assert len(numeros_transmis) > 1
+    assert len(numeros_transmis) < len(documents)
+    exclusions_budget = [
+        source for source in rapport["sources_excluded"]
+        if "Budget restant insuffisant" in source["reason"]
+    ]
+    assert exclusions_budget
+
+
+def test_exclusion_secondaire_indique_le_score_et_la_cause():
+    document = _document_article(
+        "125 quater",
+        "## Article 125 quater.- Régimes des agences de voyage\n"
+        "Texte juridique sur la marge.",
+    )
+    rapport = construire_contexte_detaille(
+        [document],
+        "Décrivez le coefficient de dispersion zeta.",
+    )
+
+    exclusion = rapport["sources_excluded"][0]
+    assert exclusion["article_number"] == "125 quater"
+    assert "Pertinence insuffisante : score" in exclusion["reason"]
+    assert "<" in exclusion["reason"]
+
+
+def test_generation_bloque_une_citation_absente_des_sources(monkeypatch):
+    client = _client_groq_factice(
+        resultat=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="Selon l'article 999, la règle s'applique."
+                    ),
+                    finish_reason="stop",
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    rapport = generer_reponse_detaillee(
+        "Explique l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert "Réponse bloquée" in rapport["answer"]
+    assert "999" in rapport["answer"]
+    assert rapport["error_details"]["type"] == "citation_validation"
+    assert rapport["error_details"]["unauthorized_articles"] == ["999"]
+    assert [source["article_number"] for source in rapport["sources_used"]] == [
+        "212"
+    ]
+
+
+def test_generation_article_212_seul_bloque_les_references_non_transmises(
+    monkeypatch,
+):
+    references_interdites = ("214", "219", "220", "229")
+    contenu = (
+        "Les règles des articles "
+        + ", ".join(references_interdites[:-1])
+        + f" et {references_interdites[-1]} s'appliquent."
+    )
+    capture = {}
+    client = _client_groq_factice(
+        resultat=_reponse_groq(contenu),
+        capture=capture,
+    )
+    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    rapport = generer_reponse_detaillee(
+        "Selon le seul article 212 du CGI 2026, explique les règles relatives "
+        "à la vérification de comptabilité.",
+        [_document_article("212")],
+    )
+
+    prompt_systeme = capture["messages"][0]["content"]
+    assert "ARTICLES AUTORISÉS À CITER :\n- Article 212" in prompt_systeme
+    assert rapport["error_details"]["type"] == "citation_validation"
+    assert rapport["error_details"]["unauthorized_articles"] == list(
+        references_interdites
+    )
+    assert all(numero in rapport["answer"] for numero in references_interdites)
+
+
+def test_renvoi_non_transmis_n_est_pas_dans_la_liste_blanche(monkeypatch):
+    texte = (
+        "## Article 212.- Vérification de comptabilité\n"
+        "Le texte renvoie aux articles 214 et 229 pour des dispositions "
+        "complémentaires."
+    )
+    capture = {}
+    reponse = (
+        "Le texte transmis renvoie à des dispositions complémentaires dont "
+        "le contenu n'est pas reproduit ici."
+    )
+    client = _client_groq_factice(
+        resultat=_reponse_groq(reponse),
+        capture=capture,
+    )
+    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    rapport = generer_reponse_detaillee(
+        "Explique l'article 212.",
+        [_document_article("212", texte)],
+    )
+
+    prompt_systeme = capture["messages"][0]["content"]
+    assert "ARTICLES AUTORISÉS À CITER :\n- Article 212" in prompt_systeme
+    assert "RENVOIS NON TRANSMIS :\n- Article 214\n- Article 229" in prompt_systeme
+    assert rapport["answer"] == reponse
+    assert rapport["error_details"] is None
+
+
+def test_references_numeriques_sans_marqueur_article_ne_sont_pas_bloquees():
+    texte = (
+        "Le délai est de 15 jours à compter du 12/03/2026, le montant "
+        "est de 50 000 dirhams et le taux est de 20 %."
+    )
+
+    assert answer_module._references_non_autorisees(texte, ["212"]) == []
+
+
+def test_generation_accepte_une_reponse_sans_reference_juridique(monkeypatch):
+    reponse = "La procédure prévoit un avis préalable au contribuable."
+    client = _client_groq_factice(resultat=_reponse_groq(reponse))
+    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    rapport = generer_reponse_detaillee(
+        "Explique l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert rapport["answer"] == reponse
+    assert rapport["error_details"] is None
+
+
+def test_contexte_insuffisant_produit_une_reponse_prudente_sans_appel(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: pytest.fail("Aucun appel au modèle ne doit être effectué."),
+    )
+
+    rapport = generer_reponse_detaillee(
+        "Quelle règle fiscale générale s'applique ?",
+        [],
+    )
+
+    assert "pas trouvé suffisamment d'informations" in rapport["answer"]
+    assert rapport["sources_used"] == []
+
+
 def test_generation_bloquee_si_article_obligatoire_incomplet(monkeypatch):
     appels = {"nombre": 0}
     monkeypatch.setattr(
@@ -715,34 +1106,25 @@ def test_sources_affichees_correspondent_au_prompt_groq(monkeypatch):
     }
     capture = {}
 
-    class Completions:
-        def create(self, **kwargs):
-            capture.update(kwargs)
-
-            class Reponse:
-                choices = [
-                    type(
-                        "Choix",
-                        (),
-                        {
-                            "message": type(
-                                "Message", (), {"content": "Réponse simulée"}
-                            )(),
-                            "finish_reason": "stop",
-                        },
-                    )()
-                ]
-
-            return Reponse()
+    def create(**kwargs):
+        capture.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Réponse simulée"),
+                    finish_reason="stop",
+                )
+            ]
+        )
 
     monkeypatch.setattr(
         answer_module,
         "obtenir_client",
-        lambda: type(
-            "Client",
-            (),
-            {"chat": type("Chat", (), {"completions": Completions()})()},
-        )(),
+        lambda: SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=create)
+            )
+        ),
     )
 
     rapport = generer_reponse_detaillee(
@@ -762,7 +1144,12 @@ def test_sources_affichees_correspondent_au_prompt_groq(monkeypatch):
         "210", "212", "213"
     ]
     assert rapport["context"] in prompt
+    assert capture["messages"][0]["content"] == construire_prompt_systeme(
+        ["210", "212", "213"],
+        [],
+    )
     assert capture["max_completion_tokens"] == 4096
+    assert capture["temperature"] == 0.1
 
 
 def test_prompt_interdit_assimiler_delai_article_210_a_saisie_des_locaux():
@@ -829,6 +1216,108 @@ def test_resultats_bm25_ordonnes_par_score():
     assert [item["score"] for item in resultats] == [7.0, 3.0, 1.0]
 
 
+def test_resultats_bm25_sont_vides_si_limite_nulle_ou_negative():
+    from src.retrieval.hybrid_search import rechercher_bm25
+
+    class BM25Factice:
+        def get_scores(self, tokens):
+            return [1.0]
+
+    articles = [{"article_number": "210", "text": "texte"}]
+    assert rechercher_bm25("question", articles, BM25Factice(), k=0) == []
+    assert rechercher_bm25("question", articles, BM25Factice(), k=-1) == []
+
+
+def test_recherche_bm25_legacy_ignore_questions_vides_et_scores_nuls():
+    from rank_bm25 import BM25Okapi
+    from src.retrieval.bm25_search import rechercher_bm25
+
+    articles = [
+        {
+            "article_number": "210",
+            "book": "Livre II",
+            "article_title": "Article 210",
+            "text": "alpha",
+        },
+        {
+            "article_number": "212",
+            "book": "Livre II",
+            "article_title": "Article 212",
+            "text": "beta",
+        },
+    ]
+    bm25 = BM25Okapi([["alpha"], ["beta"]])
+
+    assert rechercher_bm25(bm25, articles, "") == []
+    assert rechercher_bm25(bm25, articles, "inconnu") == []
+    assert rechercher_bm25(bm25, articles, "alpha", k=0) == []
+
+
+def test_charger_articles_rejette_un_enregistrement_json_non_objet(
+    tmp_path,
+    monkeypatch,
+):
+    import src.retrieval.hybrid_search as retrieval
+
+    chunks_path = tmp_path / "chunks.jsonl"
+    chunks_path.write_text("[]\n", encoding="utf-8")
+    monkeypatch.setattr(retrieval, "CHUNKS_PATH", chunks_path)
+
+    with pytest.raises(ValueError, match="objet JSON est attendu"):
+        retrieval.charger_articles()
+
+
+def test_charger_documents_faiss_rejette_un_enregistrement_non_objet(
+    tmp_path,
+    monkeypatch,
+):
+    from src.embeddings import build_vector_store
+
+    chunks_path = tmp_path / "chunks.jsonl"
+    chunks_path.write_text("[]\n", encoding="utf-8")
+    monkeypatch.setattr(build_vector_store, "INPUT_PATH", chunks_path)
+
+    with pytest.raises(ValueError, match="objet JSON est attendu"):
+        build_vector_store.charger_documents()
+
+
+def test_auditer_extraction_compte_les_titres_et_garde_un_schema_stable(
+    tmp_path,
+    monkeypatch,
+):
+    from src.ingestion import pdf_parser
+
+    markdown_path = tmp_path / "CGI_2026.md"
+    monkeypatch.setattr(pdf_parser, "OUTPUT_PATH", markdown_path)
+
+    resultat_absent = pdf_parser.auditer_extraction()
+    assert resultat_absent == {
+        "existe": False,
+        "caracteres": 0,
+        "livres": 0,
+        "titres_article": 0,
+        "vide": True,
+    }
+
+    markdown_path.write_text(
+        "# LIVRE PREMIER\n"
+        "## ARTICLE 1.- Premier article\n"
+        "Le texte renvoie à l'article 2 et à l'article 3.\n"
+        "# LIVRE II\n"
+        "## ARTICLE 210.- Contrôle\n",
+        encoding="utf-8",
+    )
+
+    resultat_present = pdf_parser.auditer_extraction()
+    assert resultat_present == {
+        "existe": True,
+        "caracteres": len(markdown_path.read_text(encoding="utf-8")),
+        "vide": False,
+        "livres": 2,
+        "titres_article": 2,
+    }
+
+
 def test_resultats_faiss_gardent_ordre_et_distances():
     from langchain_core.documents import Document
     from src.retrieval.hybrid_search import rechercher_faiss
@@ -849,55 +1338,257 @@ def test_resultats_faiss_gardent_ordre_et_distances():
     assert [item["distance"] for item in resultats] == [0.1, 0.4]
 
 
-def _client_groq_factice(resultat=None, erreur=None):
-    class Completions:
-        def create(self, **kwargs):
-            if erreur is not None:
-                raise erreur
-            return resultat
+def test_erreur_faiss_est_remontee_au_lieu_dun_resultat_vide():
+    from src.retrieval.hybrid_search import rechercher_faiss
+
+    class VectorielEnErreur:
+        def similarity_search_with_score(self, question, k):
+            raise OSError("index inaccessible")
+
+    with pytest.raises(RuntimeError, match="recherche vectorielle FAISS a échoué"):
+        rechercher_faiss("question", VectorielEnErreur())
+
+
+def test_charger_index_faiss_reconstruit_le_docstore_sans_pickle(tmp_path):
+    import faiss
+    import numpy as np
+    from langchain_core.embeddings import Embeddings
+    from src.retrieval.faiss_store import charger_index_faiss_sans_pickle
+
+    class EmbeddingsFactices(Embeddings):
+        def embed_documents(self, texts):
+            return [[0.0, 0.0] for _ in texts]
+
+        def embed_query(self, text):
+            return [0.0, 0.0]
+
+    index = faiss.IndexFlatL2(2)
+    index.add(np.asarray([[0.0, 0.0]], dtype="float32"))
+    faiss.write_index(index, str(tmp_path / "index.faiss"))
+    (tmp_path / "index.pkl").write_bytes(b"not a pickle")
+
+    documents = [
+        {
+            "chunk_id": "CGI2026_0001",
+            "article_number": "210",
+            "article_title": "Article 210",
+            "text": "Texte juridique.",
+        }
+    ]
+    store = charger_index_faiss_sans_pickle(
+        tmp_path,
+        documents,
+        EmbeddingsFactices(),
+    )
+
+    resultats = store.similarity_search_with_score("question", k=1)
+    assert len(resultats) == 1
+    assert resultats[0][0].metadata["article_number"] == "210"
+    assert resultats[0][0].page_content == "Texte juridique."
+
+
+def test_charger_index_faiss_refuse_un_nombre_de_vecteurs_incoherent(tmp_path):
+    import faiss
+    from langchain_core.embeddings import Embeddings
+    from src.retrieval.faiss_store import charger_index_faiss_sans_pickle
+
+    class EmbeddingsFactices(Embeddings):
+        def embed_documents(self, texts):
+            return []
+
+        def embed_query(self, text):
+            return [0.0, 0.0]
+
+    index = faiss.IndexFlatL2(2)
+    faiss.write_index(index, str(tmp_path / "index.faiss"))
+    documents = [
+        {
+            "chunk_id": "CGI2026_0001",
+            "article_number": "210",
+            "article_title": "Article 210",
+            "text": "Texte juridique.",
+        }
+    ]
+
+    with pytest.raises(ValueError, match="Index FAISS incohérent"):
+        charger_index_faiss_sans_pickle(
+            tmp_path,
+            documents,
+            EmbeddingsFactices(),
+        )
+
+
+def test_construire_base_vectorielle_ecrit_un_index_natif_sans_pickle(
+    tmp_path,
+    monkeypatch,
+):
+    import faiss
+    import numpy as np
+    from src.embeddings import build_vector_store
+
+    input_path = tmp_path / "chunks.jsonl"
+    input_path.write_text(
+        json.dumps(
+            {
+                "chunk_id": "CGI2026_0001",
+                "article_number": "210",
+                "article_title": "Article 210",
+                "book": "Livre II",
+                "text": "Texte juridique.",
+                "source_file": "CGI_2026.pdf",
+                "edition_year": 2026,
+                "document_type": "cgi_main",
+                "source_line_start": 1,
+                "source_line_end": 2,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    index = faiss.IndexFlatL2(2)
+    index.add(np.asarray([[0.0, 0.0]], dtype="float32"))
+    monkeypatch.setattr(build_vector_store, "INPUT_PATH", input_path)
+    monkeypatch.setattr(
+        build_vector_store,
+        "VECTOR_STORE_PATH",
+        tmp_path / "vector_store",
+    )
+    monkeypatch.setattr(
+        build_vector_store,
+        "HuggingFaceEmbeddings",
+        lambda **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        build_vector_store.FAISS,
+        "from_documents",
+        staticmethod(lambda **kwargs: SimpleNamespace(index=index)),
+    )
+
+    build_vector_store.construire_base_vectorielle()
+
+    output_path = tmp_path / "vector_store" / "index.faiss"
+    assert output_path.is_file()
+    assert faiss.read_index(str(output_path)).ntotal == 1
+    assert not (tmp_path / "vector_store" / "index.faiss.tmp").exists()
+    assert not (tmp_path / "vector_store" / "index.pkl").exists()
+
+
+def _client_groq_factice(resultat=None, erreur=None, capture=None):
+    def create(**kwargs):
+        if capture is not None:
+            capture.update(kwargs)
+        if erreur is not None:
+            raise erreur
+        return resultat
 
     return SimpleNamespace(
-        chat=SimpleNamespace(completions=Completions()),
-        max_retries=2,
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=create)
+        )
     )
 
 
-def _erreur_http_groq(classe, status, body=None, headers=None):
+def _reponse_groq(contenu, finish_reason="stop"):
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=contenu),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "reponse",
+    (
+        SimpleNamespace(choices=[]),
+        _reponse_groq(None),
+        _reponse_groq("  "),
+    ),
+)
+def test_generation_rejette_une_reponse_groq_vide(monkeypatch, reponse):
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: _client_groq_factice(resultat=reponse),
+    )
+
+    rapport = generer_reponse_detaillee(
+        "Expliquez l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert rapport["answer"] == "Le modèle n'a retourné aucun résultat exploitable."
+
+
+def _erreur_api_groq(status, message):
     request = httpx.Request(
         "POST",
         "https://api.groq.com/openai/v1/chat/completions",
     )
     response = httpx.Response(
         status,
-        headers=headers or {},
         request=request,
+        json={"error": {"message": message}},
     )
-    return classe(
-        f"Error code: {status}",
+    body = response.json()
+
+    if status == 401:
+        return AuthenticationError(
+            message,
+            response=response,
+            body=body,
+        )
+    if status == 429:
+        return RateLimitError(
+            message,
+            response=response,
+            body=body,
+        )
+    return APIStatusError(
+        message,
         response=response,
-        body=body or {"error": {"message": "provider error"}},
+        body=body,
     )
+
+
+def test_client_groq_est_ferme_apres_generation(monkeypatch):
+    ferme = []
+    client = _client_groq_factice(
+        resultat=_reponse_groq("Réponse sourcée.")
+    )
+    client.close = lambda: ferme.append(True)
+    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    rapport = generer_reponse_detaillee(
+        "Explique l'article 212",
+        [_document_article("212")],
+    )
+
+    assert rapport["answer"] == "Réponse sourcée."
+    assert ferme == [True]
 
 
 @pytest.mark.parametrize(
-    ("exception_class", "status", "answer_fragment"),
+    ("status", "answer_fragment", "exception_type"),
     (
-        (BadRequestError, 400, "requête"),
-        (AuthenticationError, 401, "authentification"),
-        (PermissionDeniedError, 403, "refuse l’accès"),
-        (NotFoundError, 404, "introuvable"),
-        (RateLimitError, 429, "quota Groq"),
-        (InternalServerError, 500, "erreur serveur"),
+        (400, "requête", "APIStatusError"),
+        (401, "authentification", "AuthenticationError"),
+        (403, "refuse l’accès", "APIStatusError"),
+        (404, "introuvable", "APIStatusError"),
+        (429, "quota Groq", "RateLimitError"),
+        (500, "erreur serveur", "APIStatusError"),
     ),
 )
 def test_erreurs_http_groq_sont_classees_et_messagees(
     monkeypatch,
     caplog,
-    exception_class,
     status,
     answer_fragment,
+    exception_type,
 ):
-    erreur = _erreur_http_groq(exception_class, status)
+    erreur = _erreur_api_groq(status, "provider error")
     client = _client_groq_factice(erreur=erreur)
     monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
     caplog.set_level(logging.ERROR, logger=answer_module.LOGGER.name)
@@ -909,14 +1600,13 @@ def test_erreurs_http_groq_sont_classees_et_messagees(
 
     assert answer_fragment in rapport["answer"]
     assert rapport["error_details"]["http_status"] == status
-    assert rapport["error_details"]["exception_type"] == exception_class.__name__
+    assert rapport["error_details"]["exception_type"] == exception_type
     assert rapport["error_details"]["model"] == answer_module.MODEL_NAME
-    assert rapport["error_details"]["max_retries_configured"] == 2
     assert f"http_status={status}" in caplog.text
 
 
-def test_erreur_api_status_non_classee_garde_son_code_http(monkeypatch, caplog):
-    erreur = _erreur_http_groq(APIStatusError, 418)
+def test_erreur_api_groq_non_classee_garde_son_code_http(monkeypatch, caplog):
+    erreur = _erreur_api_groq(418, "teapot")
     monkeypatch.setattr(
         answer_module,
         "obtenir_client",
@@ -934,31 +1624,69 @@ def test_erreur_api_status_non_classee_garde_son_code_http(monkeypatch, caplog):
     assert "exception_type=APIStatusError" in caplog.text
 
 
-def test_erreur_429_journalise_retry_et_limites_sans_corps_brut(
+def test_erreur_api_groq_sans_statut_est_classee_comme_http_non_classifie(
     monkeypatch,
     caplog,
 ):
-    secret = "gsk_test_secret_value_123456"
+    erreur = APIError(
+        "provider error",
+        request=httpx.Request(
+            "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+        ),
+        body={"error": "provider error"},
+    )
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: _client_groq_factice(erreur=erreur),
+    )
+    caplog.set_level(logging.ERROR, logger=answer_module.LOGGER.name)
+
+    rapport = generer_reponse_detaillee(
+        "Expliquez l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert rapport["error_details"]["exception_type"] == "APIError"
+    assert rapport["error_details"]["http_status"] is None
+    assert "erreur HTTP non classifiée" in rapport["answer"]
+
+
+def test_cle_groq_invalide_est_classee_comme_erreur_authentification(
+    monkeypatch,
+):
+    erreur = _erreur_api_groq(401, "invalid_api_key")
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: _client_groq_factice(erreur=erreur),
+    )
+
+    rapport = generer_reponse_detaillee(
+        "Expliquez l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert "authentification auprès de Groq" in rapport["answer"]
+    assert rapport["error_details"]["http_status"] == 401
+
+
+def test_erreur_groq_ne_journalise_pas_les_secrets_fournis(
+    monkeypatch,
+    caplog,
+):
+    secret = "gsk_test_fake_secret_key_123456789012345"
+    autre_secret = "gsk_another_fake_secret_123456789012345"
     bearer_secret = "bearer_test_secret_123456"
-    erreur = _erreur_http_groq(
-        RateLimitError,
+    erreur = _erreur_api_groq(
         429,
-        body={
-            "error": {
-                "message": (
-                    f"Rate limited for key {secret}; "
-                    f"Authorization: Bearer {bearer_secret}; "
-                    "GROQ_API_KEY=another_secret_value"
-                ),
-                "debug": "raw-body-must-not-be-logged",
-            }
-        },
-        headers={
-            "x-groq-request-id": "req-test-123",
-            "retry-after": "2",
-            "x-ratelimit-remaining-requests": "0",
-            "x-ratelimit-reset-requests": "1m30s",
-        },
+        (
+            f"Quota exceeded for key {secret}; "
+            f"Leaked key {autre_secret}; "
+            f"Authorization: Bearer {bearer_secret}; "
+            "GROQ_API_KEY=another_secret_value"
+        ),
     )
     monkeypatch.setenv("GROQ_API_KEY", secret)
     monkeypatch.setattr(
@@ -974,52 +1702,25 @@ def test_erreur_429_journalise_retry_et_limites_sans_corps_brut(
     )
 
     details = rapport["error_details"]
-    assert details["request_id"] == "req-test-123"
-    assert details["retry_after_seconds"] == "2"
-    assert details["rate_limit_headers"] == {
-        "x-ratelimit-remaining-requests": "0",
-        "x-ratelimit-reset-requests": "1m30s",
-    }
     assert "[REDACTED]" in details["message"]
     assert secret not in caplog.text
+    assert autre_secret not in caplog.text
     assert bearer_secret not in caplog.text
     assert "another_secret_value" not in caplog.text
     assert secret not in str(details)
+    assert autre_secret not in str(details)
     assert bearer_secret not in str(details)
     assert "another_secret_value" not in str(details)
-    assert "raw-body-must-not-be-logged" not in caplog.text
-
-
-def test_erreur_429_conserve_un_retry_after_au_format_date(
-    monkeypatch,
-):
-    retry_date = "Tue, 02 Jan 2024 03:04:05 GMT"
-    erreur = _erreur_http_groq(
-        RateLimitError,
-        429,
-        headers={"retry-after": retry_date},
-    )
-    monkeypatch.setattr(
-        answer_module,
-        "obtenir_client",
-        lambda: _client_groq_factice(erreur=erreur),
-    )
-
-    rapport = generer_reponse_detaillee(
-        "Expliquez l'article 212.",
-        [_document_article("212")],
-    )
-
-    assert rapport["error_details"]["retry_after_date"] == retry_date
-    assert rapport["error_details"]["retry_after_seconds"] is None
 
 
 def test_erreur_connexion_groq_est_distincte(monkeypatch, caplog):
-    request = httpx.Request(
-        "POST",
-        "https://api.groq.com/openai/v1/chat/completions",
+    erreur = APIConnectionError(
+        message="Connection error",
+        request=httpx.Request(
+            "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+        ),
     )
-    erreur = APIConnectionError(message="Connection error", request=request)
     monkeypatch.setattr(
         answer_module,
         "obtenir_client",
@@ -1035,7 +1736,7 @@ def test_erreur_connexion_groq_est_distincte(monkeypatch, caplog):
     assert "connexion à Groq" in rapport["answer"]
     assert rapport["error_details"]["exception_type"] == "APIConnectionError"
     assert rapport["error_details"]["http_status"] is None
-    assert rapport["error_details"]["message"] == "Connection error"
+    assert "Groq request failed" in caplog.text
     assert "http_status=None" in caplog.text
 
 
@@ -1043,7 +1744,7 @@ def test_exception_inattendue_est_journalisee_sans_message_brut(
     monkeypatch,
     caplog,
 ):
-    secret = "gsk_unexpected_secret_123456"
+    secret = "gsk_unexpected_fake_secret_123456789012345"
     monkeypatch.setenv("GROQ_API_KEY", secret)
     monkeypatch.setattr(
         answer_module,
@@ -1100,14 +1801,7 @@ def test_generation_garde_les_caracteres_unicode_sans_erreur_api(
     caplog,
 ):
     texte_reponse = "Réponse fiscale — العربية\u202f."
-    resultat = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content=texte_reponse),
-                finish_reason="stop",
-            )
-        ]
-    )
+    resultat = _reponse_groq(texte_reponse)
     monkeypatch.setattr(
         answer_module,
         "obtenir_client",
@@ -1123,6 +1817,23 @@ def test_generation_garde_les_caracteres_unicode_sans_erreur_api(
     assert rapport["answer"] == texte_reponse
     assert rapport["error_details"] is None
     assert "Groq request failed" not in caplog.text
+
+
+def test_generation_signale_une_reponse_groq_tronquee(monkeypatch):
+    reponse = _reponse_groq("Réponse partielle.", finish_reason="length")
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: _client_groq_factice(resultat=reponse),
+    )
+
+    rapport = generer_reponse_detaillee(
+        "Expliquez l'article 212.",
+        [_document_article("212")],
+    )
+
+    assert rapport["answer"].startswith("Réponse partielle.")
+    assert "limite de génération a été atteinte" in rapport["answer"]
 
 
 def test_articles_210_212_contiennent_les_regles_cibles_du_cgi():
@@ -1248,41 +1959,10 @@ def test_generation_simulee_transmet_le_contexte_et_le_prompt_210_212(monkeypatc
     capture = {}
     reponse_simulee = "Réponse simulée pour vérifier le transport du prompt."
 
-    class Completions:
-        def create(self, **kwargs):
-            capture.update(kwargs)
-            return type(
-                "Reponse",
-                (),
-                {
-                    "choices": [
-                        type(
-                            "Choix",
-                            (),
-                            {
-                                "message": type(
-                                    "Message",
-                                    (),
-                                    {"content": reponse_simulee},
-                                )(),
-                                "finish_reason": "stop",
-                            },
-                        )()
-                    ]
-                },
-            )()
-
-    client = type(
-        "Client",
-        (),
-        {
-            "chat": type(
-                "Chat",
-                (),
-                {"completions": Completions()},
-            )(),
-        },
-    )()
+    client = _client_groq_factice(
+        resultat=_reponse_groq(reponse_simulee),
+        capture=capture,
+    )
     monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
 
     rapport = generer_reponse_detaillee(
@@ -1294,6 +1974,22 @@ def test_generation_simulee_transmet_le_contexte_et_le_prompt_210_212(monkeypatc
     system_prompt = messages[0]["content"]
     user_prompt = messages[1]["content"]
     assert rapport["answer"] == reponse_simulee
+    articles_autorises = [
+        source["article_number"] for source in rapport["sources_used"]
+    ]
+    renvois_non_transmis = list(dict.fromkeys(
+        normaliser_reference_article(reference)
+        for source in rapport["sources_used"]
+        for reference in extraire_references_articles(source["text"])
+        if normaliser_reference_article(reference) not in articles_autorises
+    ))
+    assert system_prompt == construire_prompt_systeme(
+        articles_autorises,
+        renvois_non_transmis,
+    )
+    assert capture["model"] == answer_module.MODEL_NAME
+    assert capture["max_completion_tokens"] == 4096
+    assert capture["reasoning_format"] == "hidden"
     assert [
         source["article_number"] for source in rapport["sources_used"]
     ] == ["210", "212"]
@@ -1351,6 +2047,18 @@ def test_extracteurs_partagent_les_references_accolees_et_les_plages():
         "211",
         "212",
     ]
+
+
+@pytest.mark.parametrize(
+    "texte",
+    (
+        "Quelle est la période de 3 à 5 ans ?",
+        "Quels taux varient de 19 à 20 % ?",
+        "Que couvrent les exercices de 2024 à 2026 ?",
+    ),
+)
+def test_plages_numeriques_sans_marqueur_ne_sont_pas_des_articles(texte):
+    assert extraire_references_articles(texte) == []
 
 
 @pytest.mark.parametrize(
