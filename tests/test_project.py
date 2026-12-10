@@ -42,7 +42,11 @@ import src.generation.answer_generator as answer_module
 
 
 def _document_article(numero, texte=None, source="CGI_2026.pdf", edition=2026):
-    texte = texte or f"## Article {numero}.- Texte complet de l'article {numero}."
+    if texte is None:
+        texte = (
+            f"## Article {numero}.- Titre de test\n"
+            f"Disposition juridique fictive de test pour l'article {numero}."
+        )
     return {
         "document": {
             "text": texte,
@@ -830,9 +834,9 @@ def test_contexte_article_213_seul():
 
 def test_contexte_transmet_completement_210_212_213():
     textes = {
-        "210": "## Article 210.- Droit de contrôle\n" + ("texte 210 " * 600),
-        "212": "## Article 212.- Vérification de comptabilité\n" + ("texte 212 " * 700),
-        "213": "## Article 213.- Pouvoir d'appréciation\n" + ("texte 213 " * 350),
+        "210": "## Article 210.- Droit de contrôle\n" + ("texte 210 " * 600).rstrip() + ".",
+        "212": "## Article 212.- Vérification de comptabilité\n" + ("texte 212 " * 700).rstrip() + ".",
+        "213": "## Article 213.- Pouvoir d'appréciation\n" + ("texte 213 " * 350).rstrip() + ".",
     }
     documents = [_document_article(numero, texte) for numero, texte in textes.items()]
     rapport = construire_contexte_detaille(
@@ -1018,7 +1022,11 @@ def test_renvoi_non_transmis_n_est_pas_dans_la_liste_blanche(monkeypatch):
 
     prompt_systeme = capture["messages"][0]["content"]
     assert "ARTICLES AUTORISÉS À CITER :\n- Article 212" in prompt_systeme
-    assert "RENVOIS NON TRANSMIS :\n- Article 214\n- Article 229" in prompt_systeme
+    assert "Nombre de renvois internes non transmis" in prompt_systeme
+    assert "Article 214" not in prompt_systeme
+    assert "Article 229" not in prompt_systeme
+    assert "article 214" not in prompt_systeme.casefold()
+    assert "article 229" not in prompt_systeme.casefold()
     assert rapport["answer"] == reponse
     assert rapport["error_details"] is None
 
@@ -1087,7 +1095,7 @@ def test_generation_bloquee_si_article_obligatoire_incomplet(monkeypatch):
 
 def test_budget_insuffisant_bloque_sans_tronquer_article(monkeypatch):
     monkeypatch.setattr(answer_module, "MAX_CONTEXT_CHARS", 500)
-    texte = "## Article 213.- Pouvoir d'appréciation\n" + ("texte complet " * 100)
+    texte = "## Article 213.- Pouvoir d'appréciation\n" + ("texte complet " * 100).rstrip() + "."
     rapport = construire_contexte_detaille(
         [_document_article("213", texte)],
         "Expliquez l'article 213",
@@ -1148,12 +1156,12 @@ def test_sources_affichees_correspondent_au_prompt_groq(monkeypatch):
         ["210", "212", "213"],
         [],
     )
-    assert capture["max_completion_tokens"] == 4096
+    assert capture["max_completion_tokens"] == 2048
     assert capture["temperature"] == 0.1
 
 
 def test_prompt_interdit_assimiler_delai_article_210_a_saisie_des_locaux():
-    prompt = " ".join(construire_prompt_systeme().casefold().split())
+    prompt = " ".join(construire_prompt_systeme(articles_autorises=['210']).casefold().split())
 
     assert "huit jours ouvrables" in prompt
     assert "ne présente jamais" in prompt
@@ -1162,7 +1170,7 @@ def test_prompt_interdit_assimiler_delai_article_210_a_saisie_des_locaux():
 
 
 def test_prompt_preserve_le_caractere_de_la_liste_article_213_et_distinction_des_regimes():
-    prompt = " ".join(construire_prompt_systeme().casefold().split())
+    prompt = " ".join(construire_prompt_systeme(articles_autorises=['213']).casefold().split())
 
     assert "sept irrégularités graves" in prompt
     assert "sans la qualifier de non exhaustive" in prompt
@@ -1171,7 +1179,7 @@ def test_prompt_preserve_le_caractere_de_la_liste_article_213_et_distinction_des
 
 
 def test_prompt_ne_presente_pas_synthese_partielle_article_212_comme_exhaustive():
-    prompt = " ".join(construire_prompt_systeme().casefold().split())
+    prompt = " ".join(construire_prompt_systeme(articles_autorises=['212']).casefold().split())
 
     assert "article 212" in prompt
     assert "synthèse partielle" in prompt
@@ -1918,7 +1926,12 @@ def test_contextes_des_dix_questions_transmettent_les_articles_complets():
 
 
 def test_prompt_couvre_les_distinctions_juridiques_210_212():
-    prompt = answer_module.normaliser_texte(construire_prompt_systeme())
+    prompt_brut = construire_prompt_systeme(
+        articles_autorises=["210", "212"]
+    )
+
+    prompt = answer_module.normaliser_texte(prompt_brut)
+
     instructions_attendues = (
         "pouvoir general de saisie de documents ou de locaux",
         "la demande de copies",
@@ -1926,77 +1939,151 @@ def test_prompt_couvre_les_distinctions_juridiques_210_212():
         "huit (8) jours ouvrables",
         "avis de cloture",
         "trente (30) jours suivant l expiration de la periode",
-        "huit (8) jours apres reception du proces-verbal",
-        "delai accorde pendant une verification",
-        "article 191-i",
+        "huit (8) jours apres reception",
+        "observations du contribuable",
+        "ne pas confondre avec le delai de production",
+        "des documents comptables manquants",
         "au moins quinze (15) jours",
         "cinq (5) jours ouvrables",
         "ne la qualifie pas de complete par defaut",
         "chiffre d affaires declare au compte de produits et charges",
         "cinquante (50) millions de dirhams hors tva",
-        "les suspensions visees par l article 212-i ne sont pas comptees",
+        "exclusions du decompte legal",
+        "article 212-i",
         "duree calendaire totale ne peut pas etre prolongee",
-        "relevent de l article 212-i",
-        "relevent de l article 212-ii",
-        "ne les attribue pas a l article 212-ii",
+        "article 212-ii",
+        "ne pas attribuer",
         "echange oral et contradictoire",
         "conseil de son choix",
-        "articles 220 ou 221",
-        "pas etablie par les passages transmis",
+        "disposition de renvoi non transmise",
+        "procedure de rectification",
     )
 
-    assert all(
-        answer_module.normaliser_texte(instruction) in prompt
+    manquantes = [
+        instruction
         for instruction in instructions_attendues
+        if answer_module.normaliser_texte(instruction) not in prompt
+    ]
+
+    assert not manquantes, manquantes
+
+    references = set(
+        extraire_references_articles(prompt_brut)
     )
+
+    assert references <= {"210", "212"}
+
+    assert "article 191" not in prompt_brut.casefold()
+    assert "article 220" not in prompt_brut.casefold()
+    assert "article 221" not in prompt_brut.casefold()
 
 
 def test_generation_simulee_transmet_le_contexte_et_le_prompt_210_212(monkeypatch):
     documents = _documents_cgi_2026("210", "212")
-    question = (
-        "Comparez le droit de constatation et la vérification de comptabilité."
-    )
-    capture = {}
-    reponse_simulee = "Réponse simulée pour vérifier le transport du prompt."
 
-    client = _client_groq_factice(
-        resultat=_reponse_groq(reponse_simulee),
-        capture=capture,
+    question = (
+        "Comparez le droit de constatation "
+        "et la verification de comptabilite."
     )
-    monkeypatch.setattr(answer_module, "obtenir_client", lambda: client)
+
+    question = (
+        question.replace("verification", "v\u00e9rification")
+        .replace("comptabilite", "comptabilit\u00e9")
+    )
+
+    appels = []
+
+    reponses = [
+        "Analyse individuelle fictive du droit de constatation.",
+        "Analyse individuelle fictive de la verification.",
+        "Synthese comparative fictive des deux analyses.",
+    ]
+
+    def create(**kwargs):
+        appels.append(kwargs)
+
+        index = len(appels) - 1
+        assert index < len(reponses)
+
+        return _reponse_groq(reponses[index])
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=create)
+        )
+    )
+
+    monkeypatch.setattr(
+        answer_module,
+        "obtenir_client",
+        lambda: client,
+    )
 
     rapport = generer_reponse_detaillee(
         question,
         [documents["210"], documents["212"]],
     )
 
-    messages = capture["messages"]
-    system_prompt = messages[0]["content"]
-    user_prompt = messages[1]["content"]
-    assert rapport["answer"] == reponse_simulee
-    articles_autorises = [
-        source["article_number"] for source in rapport["sources_used"]
-    ]
-    renvois_non_transmis = list(dict.fromkeys(
-        normaliser_reference_article(reference)
-        for source in rapport["sources_used"]
-        for reference in extraire_references_articles(source["text"])
-        if normaliser_reference_article(reference) not in articles_autorises
-    ))
-    assert system_prompt == construire_prompt_systeme(
-        articles_autorises,
-        renvois_non_transmis,
-    )
-    assert capture["model"] == answer_module.MODEL_NAME
-    assert capture["max_completion_tokens"] == 4096
-    assert capture["reasoning_format"] == "hidden"
+    assert rapport["answer"] == reponses[2]
+    assert rapport["error_details"] is None
+    assert rapport["multi_call_used"] is True
+    assert len(appels) == 3
+
     assert [
-        source["article_number"] for source in rapport["sources_used"]
+        source["article_number"]
+        for source in rapport["sources_used"]
     ] == ["210", "212"]
-    assert rapport["context"] in user_prompt
-    assert documents["210"]["text"] in user_prompt
-    assert documents["212"]["text"] in user_prompt
-    assert "ne transpose pas un délai" in " ".join(user_prompt.casefold().split())
+
+    assert [
+        analyse["article_number"]
+        for analyse in rapport["article_analyses"]
+    ] == ["210", "212"]
+
+    for index, numero in enumerate(("210", "212")):
+        appel = appels[index]
+
+        system_prompt = appel["messages"][0]["content"]
+        user_prompt = appel["messages"][1]["content"]
+
+        assert documents[numero]["text"] in user_prompt
+
+        references = set(
+            extraire_references_articles(system_prompt)
+        )
+
+        assert references <= {numero}
+
+        assert 0 < appel["max_completion_tokens"] <= (
+            answer_module.MAX_SINGLE_ARTICLE_ANALYSIS_TOKENS
+        )
+
+    synthese = appels[2]
+
+    system_prompt = synthese["messages"][0]["content"]
+    user_prompt = synthese["messages"][1]["content"]
+
+    assert reponses[0] in user_prompt
+    assert reponses[1] in user_prompt
+
+    references = set(
+        extraire_references_articles(system_prompt)
+    )
+
+    assert references <= {"210", "212"}
+
+    assert 0 < synthese["max_completion_tokens"] <= (
+        answer_module.MAX_SYNTHESIS_COMPLETION_TOKENS
+    )
+
+    for appel in appels:
+        assert appel["model"] == answer_module.MODEL_NAME
+        assert appel["temperature"] == 0.1
+
+        if "gpt-oss" in appel["model"].lower():
+            assert appel["include_reasoning"] is False
+            assert "reasoning_format" not in appel
+
+    assert len(rapport["request_metrics"]) == 3
 
 
 @pytest.mark.parametrize(

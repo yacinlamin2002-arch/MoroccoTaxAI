@@ -106,9 +106,25 @@ def normaliser_titre(titre):
     titre = re.sub(r"^\s*#{1,6}\s*", "", titre)
 
     # Conserver le contenu des balises exposants
+    def traiter_exposant(match):
+        contenu = match.group(1)
+        contenu = re.sub(r"<[^>]+>", "", contenu)
+        contenu = contenu.replace("*", "").replace("_", "")
+        contenu = contenu.strip()
+
+        if contenu.isdigit():
+            return ""
+
+        if contenu.casefold() in {
+            suffixe.casefold() for suffixe in SUFFIXES
+        } | {"er"}:
+            return f" {contenu} "
+
+        return f" {contenu} "
+
     titre = re.sub(
         r"<sup\b[^>]*>(.*?)</sup>",
-        r" \1 ",
+        traiter_exposant,
         titre,
         flags=re.IGNORECASE | re.DOTALL,
     )
