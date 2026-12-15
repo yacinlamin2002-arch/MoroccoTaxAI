@@ -16,7 +16,16 @@ st.set_page_config(
     layout="wide",
 )
 
+from src.features.ui_style import (
+    appliquer_style,
+    afficher_marque,
+    afficher_banniere_assistant,
+)
+
 LOGGER = logging.getLogger(__name__)
+
+appliquer_style()
+afficher_marque()
 
 
 @st.cache_resource(show_spinner=False)
@@ -227,6 +236,16 @@ from src.features.advanced_tools import (
     afficher_analyse_comptable,
 )
 
+labels_navigation = {
+    "Assistant IA": "Assistant IA",
+    "Tableau de bord": "Tableau de bord",
+    "Explorateur CGI": "Bibliotheque CGI",
+    "Simulateurs fiscaux": "Calculs rapides",
+    "Audit fiscal": "Diagnostic fiscal",
+    "Simulateurs avances": "Simulations IS / IR / TVA",
+    "Analyse comptable": "Analyse comptable",
+}
+
 page = st.sidebar.radio(
     "Navigation",
     [
@@ -239,6 +258,7 @@ page = st.sidebar.radio(
         "Analyse comptable",
     ],
     key="navigation_v2",
+    format_func=lambda page: labels_navigation[page],
 )
 
 pages = {
@@ -261,19 +281,9 @@ if page in pages:
 
 initialiser_historique()
 
-st.markdown(
-    """
-    <style>
-    .block-container { max-width: 1100px; padding-top: 2rem; }
-    [data-testid="stChatMessage"] { border-radius: 12px; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
 with st.sidebar:
-    st.title("MoroccoTaxAI")
-    st.caption("CGI marocain — édition 2026")
+    st.caption("CGI 2026 | Version 2.0")
     st.divider()
 
     if st.button("Nouvelle conversation", icon=":material/edit_square:", width="stretch"):
@@ -295,7 +305,7 @@ with st.sidebar:
     )
 
 st.title("MoroccoTaxAI")
-st.caption("Assistant fiscal marocain — Code Général des Impôts 2026")
+afficher_banniere_assistant()
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
