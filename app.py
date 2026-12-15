@@ -33,6 +33,12 @@ def charger_rag():
     return charger_systeme()
 
 
+from src.features.conversation_export import (
+    extraire_sources_export,
+    generer_pdf_conversation,
+)
+
+
 def initialiser_historique():
     if "messages" not in st.session_state:
         st.session_state.messages = []
@@ -251,6 +257,14 @@ def traiter_question(question):
         "id": uuid.uuid4().hex,
         "role": "assistant",
         "content": reponse,
+        "sources": extraire_sources_export(
+            resultat_generation.get("sources_used", [])
+        ),
+        "generation_error": bool(
+            resultat_generation.get("error_details")
+            or resultat_generation.get("missing_required_articles")
+            or not resultat_generation.get("sources_used")
+        ),
     }
     st.session_state.messages.append(message_assistant)
     st.session_state.chat_history.insert(0, question)
@@ -322,6 +336,7 @@ with st.sidebar:
 
     if st.button("Nouvelle conversation", icon=":material/edit_square:", width="stretch"):
         st.session_state.messages = []
+        st.session_state.pop("conversation_pdf", None)
         st.rerun()
 
     st.subheader("Historique")
@@ -340,6 +355,40 @@ with st.sidebar:
 
 st.title("MoroccoTaxAI")
 afficher_banniere_assistant()
+
+if st.session_state.messages:
+    with st.expander("Exporter la conversation"):
+        if st.button(
+            "Preparer le rapport PDF",
+            key="prepare_conversation_pdf",
+        ):
+            try:
+                st.session_state["conversation_pdf"] = {
+                    "data": generer_pdf_conversation(
+                        st.session_state.messages
+                    ),
+                    "message_ids": [
+                        m.get("id")
+                        for m in st.session_state.messages
+                    ],
+                }
+            except Exception:
+                LOGGER.exception("Erreur export PDF.")
+                st.error("Impossible de generer le rapport.")
+
+        export = st.session_state.get("conversation_pdf")
+
+        if export and export["message_ids"] == [
+            m.get("id")
+            for m in st.session_state.messages
+        ]:
+            st.download_button(
+                label="Telecharger le rapport PDF",
+                data=export["data"],
+                file_name="MoroccoTaxAI_Consultation.pdf",
+                mime="application/pdf",
+                key="download_conversation_pdf",
+            )
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
