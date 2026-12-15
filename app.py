@@ -16,12 +16,27 @@ st.set_page_config(
     layout="wide",
 )
 
+from src.features.ui_style import (
+    appliquer_style,
+    afficher_marque,
+    afficher_banniere_assistant,
+)
+
 LOGGER = logging.getLogger(__name__)
+
+appliquer_style()
+afficher_marque()
 
 
 @st.cache_resource(show_spinner=False)
 def charger_rag():
     return charger_systeme()
+
+
+from src.features.conversation_export import (
+    extraire_sources_export,
+    generer_pdf_conversation,
+)
 
 
 def initialiser_historique():
@@ -118,6 +133,13 @@ def afficher_sources_ecartees(sources):
             st.caption(source["reason"])
 
 
+from src.features.response_cache import (
+    cle_cache,
+    lire_cache,
+    enregistrer_cache,
+)
+
+
 def traiter_question(question):
     question = question.strip()
     if not question:
@@ -138,8 +160,26 @@ def traiter_question(question):
             "sources_excluded": [],
         }
 
-        api_key, _ = charger_configuration_groq()
-        if not api_key:
+        api_key, modele = charger_configuration_groq()
+
+        cache = st.session_state.setdefault("response_cache", {})
+        cle = None
+        entree_cache = None
+
+        try:
+            cle = cle_cache(question, modele)
+            entree_cache = lire_cache(cache, cle)
+        except OSError:
+            LOGGER.warning("Cache documentaire indisponible.")
+
+        if entree_cache is not None:
+            resultat_generation = entree_cache["resultat"]
+            documents = entree_cache["documents"]
+
+            st.caption("Reponse retrouvee dans le cache de session.")
+            st.markdown(resultat_generation["answer"])
+
+        elif not api_key:
             resultat_generation["answer"] = (
                 "La clé GROQ_API_KEY n'est pas configurée. "
                 "Ajoutez-la dans le fichier .env."
@@ -189,6 +229,15 @@ def traiter_question(question):
                     st.warning(reponse)
                 else:
                     st.markdown(reponse)
+
+                    if cle is not None:
+                        enregistrer_cache(
+                            cache,
+                            cle,
+                            resultat_generation,
+                            documents,
+                        )
+
             elif not resultat_generation["answer"]:
                 resultat_generation["answer"] = (
                     "Aucune source juridique pertinente n'a été retrouvée."
@@ -208,31 +257,86 @@ def traiter_question(question):
         "id": uuid.uuid4().hex,
         "role": "assistant",
         "content": reponse,
+        "sources": extraire_sources_export(
+            resultat_generation.get("sources_used", [])
+        ),
+        "generation_error": bool(
+            resultat_generation.get("error_details")
+            or resultat_generation.get("missing_required_articles")
+            or not resultat_generation.get("sources_used")
+        ),
     }
     st.session_state.messages.append(message_assistant)
     st.session_state.chat_history.insert(0, question)
     st.session_state.chat_history = st.session_state.chat_history[:20]
 
 
-initialiser_historique()
 
-st.markdown(
-    """
-    <style>
-    .block-container { max-width: 1100px; padding-top: 2rem; }
-    [data-testid="stChatMessage"] { border-radius: 12px; }
-    </style>
-    """,
-    unsafe_allow_html=True,
+from src.features.fiscal_tools import (
+    afficher_dashboard,
+    afficher_explorateur,
+    afficher_simulateurs,
+    afficher_audit,
 )
 
+from src.features.advanced_tools import (
+    afficher_simulateurs_avances,
+    afficher_analyse_comptable,
+)
+
+labels_navigation = {
+    "Assistant IA": "Assistant IA",
+    "Tableau de bord": "Tableau de bord",
+    "Explorateur CGI": "Bibliotheque CGI",
+    "Simulateurs fiscaux": "Calculs rapides",
+    "Audit fiscal": "Diagnostic fiscal",
+    "Simulateurs avances": "Simulations IS / IR / TVA",
+    "Analyse comptable": "Analyse comptable",
+}
+
+page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Assistant IA",
+        "Tableau de bord",
+        "Explorateur CGI",
+        "Simulateurs fiscaux",
+        "Audit fiscal",
+        "Simulateurs avances",
+        "Analyse comptable",
+    ],
+    key="navigation_v2",
+    format_func=lambda page: labels_navigation[page],
+)
+
+pages = {
+    "Tableau de bord": afficher_dashboard,
+    "Explorateur CGI": afficher_explorateur,
+    "Simulateurs fiscaux": afficher_simulateurs,
+    "Audit fiscal": afficher_audit,
+    "Simulateurs avances": afficher_simulateurs_avances,
+    "Analyse comptable": afficher_analyse_comptable,
+}
+
+if page in pages:
+    try:
+        pages[page]()
+    except (OSError, ValueError) as erreur:
+        st.error("Impossible de charger ce module.")
+        LOGGER.exception("Erreur module fiscal")
+    st.stop()
+
+
+initialiser_historique()
+
+
 with st.sidebar:
-    st.title("MoroccoTaxAI")
-    st.caption("CGI marocain — édition 2026")
+    st.caption("CGI 2026 | Version 2.0")
     st.divider()
 
     if st.button("Nouvelle conversation", icon=":material/edit_square:", width="stretch"):
         st.session_state.messages = []
+        st.session_state.pop("conversation_pdf", None)
         st.rerun()
 
     st.subheader("Historique")
@@ -250,7 +354,41 @@ with st.sidebar:
     )
 
 st.title("MoroccoTaxAI")
-st.caption("Assistant fiscal marocain — Code Général des Impôts 2026")
+afficher_banniere_assistant()
+
+if st.session_state.messages:
+    with st.expander("Exporter la conversation"):
+        if st.button(
+            "Preparer le rapport PDF",
+            key="prepare_conversation_pdf",
+        ):
+            try:
+                st.session_state["conversation_pdf"] = {
+                    "data": generer_pdf_conversation(
+                        st.session_state.messages
+                    ),
+                    "message_ids": [
+                        m.get("id")
+                        for m in st.session_state.messages
+                    ],
+                }
+            except Exception:
+                LOGGER.exception("Erreur export PDF.")
+                st.error("Impossible de generer le rapport.")
+
+        export = st.session_state.get("conversation_pdf")
+
+        if export and export["message_ids"] == [
+            m.get("id")
+            for m in st.session_state.messages
+        ]:
+            st.download_button(
+                label="Telecharger le rapport PDF",
+                data=export["data"],
+                file_name="MoroccoTaxAI_Consultation.pdf",
+                mime="application/pdf",
+                key="download_conversation_pdf",
+            )
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):

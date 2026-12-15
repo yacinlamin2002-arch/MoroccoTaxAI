@@ -23,6 +23,66 @@ class ConceptMatches:
 
 
 CONCEPT_RULES = (
+
+    ConceptRule(
+        "taux_is_general",
+        (
+            ("impot sur les societes", "is"),
+            ("taux", "taux normal", "taux applicable",
+             "taux d imposition", "bareme"),
+        ),
+        ("19",),
+    ),
+    ConceptRule(
+        "bareme_ir_general",
+        (
+            ("impot sur le revenu", "ir"),
+            ("bareme", "taux progressif",
+             "tranches", "taux d imposition",
+             "taux"),
+        ),
+        ("73",),
+    ),
+    ConceptRule(
+        "taux_tva",
+        (
+            ("tva", "taxe sur la valeur ajoutee"),
+            ("taux normal", "taux reduit",
+             "taux applicable", "taux"),
+        ),
+        ("99",),
+    ),
+    ConceptRule(
+        "base_imposable_tva",
+        (
+            ("tva", "taxe sur la valeur ajoutee"),
+            ("base imposable", "base d imposition",
+             "assiette"),
+        ),
+        ("96",),
+    ),
+    ConceptRule(
+        "deduction_tva",
+        (
+            ("tva", "taxe sur la valeur ajoutee"),
+            ("droit a deduction", "tva deductible",
+             "deduction de la tva"),
+        ),
+        ("101",),
+    ),
+    ConceptRule(
+        "prorata_deduction_tva",
+        (
+            ("tva", "taxe sur la valeur ajoutee"),
+            ("prorata", "prorata de deduction"),
+        ),
+        ("104",),
+    ),
+    ConceptRule(
+        "cotisation_minimale",
+        (("cotisation minimale",),),
+        ("144",),
+    ),
     ConceptRule(
         "droit_constatation",
         ((

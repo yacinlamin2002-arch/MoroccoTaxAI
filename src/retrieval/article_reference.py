@@ -10,7 +10,7 @@ _ARTICLE_MARKER = re.compile(
     re.IGNORECASE,
 )
 _ARTICLE_REFERENCE = re.compile(
-    rf"(?P<number>premier|\d+)"
+    rf"(?P<number>premier|1\s*er|\d+)"
     rf"(?:\s*[- ]?\s*(?P<suffix>{_SUFFIX_PATTERN}))?(?!\w)",
     re.IGNORECASE,
 )
@@ -25,7 +25,14 @@ _RANGE_SEPARATOR = re.compile(
 
 
 def _plier_texte(texte):
-    texte = unicodedata.normalize("NFKC", str(texte or "")).casefold()
+    texte = str(texte or "")
+    texte = re.sub(
+        r"<sup\b[^>]*>\s*\**\d+\**\s*</sup>",
+        "",
+        texte,
+        flags=re.IGNORECASE,
+    )
+    texte = unicodedata.normalize("NFKC", texte).casefold()
     texte = texte.replace("’", "'").replace("`", "'")
     texte = unicodedata.normalize("NFKD", texte)
     return "".join(
@@ -40,12 +47,12 @@ def normaliser_reference_article(reference):
     texte = re.sub(r"^(?:articles?|arts?)\.?\s*", "", texte)
     texte = re.sub(r"[\s\-]+", " ", texte).strip(" .:")
     correspondance = re.fullmatch(
-        rf"(?P<number>premier|\d+)\s*(?P<suffix>{_SUFFIX_PATTERN})?",
+        rf"(?P<number>premier|1\s*er|\d+)\s*(?P<suffix>{_SUFFIX_PATTERN})?",
         texte,
     )
     if correspondance:
         numero = correspondance.group("number")
-        if numero == "premier":
+        if numero == "premier" or re.fullmatch(r"1\s*er", numero):
             numero = "1"
         suffixe = correspondance.group("suffix")
         return f"{numero} {suffixe}" if suffixe else numero
