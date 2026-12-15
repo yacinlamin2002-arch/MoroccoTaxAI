@@ -399,7 +399,7 @@ if not st.session_state.messages:
         "Questions suggérées",
         [
             "Comment se déroule une vérification de comptabilité ?",
-            "Quels sont les articles 210, 212 et 213 du CGI ?",
+            "Quel est le taux normal de l'impôt sur les sociétés selon le CGI 2026 ?",
             "Qu'est-ce que le droit de contrôle fiscal ?",
         ],
         key="suggestions",
