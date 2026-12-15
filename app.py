@@ -214,6 +214,51 @@ def traiter_question(question):
     st.session_state.chat_history = st.session_state.chat_history[:20]
 
 
+
+from src.features.fiscal_tools import (
+    afficher_dashboard,
+    afficher_explorateur,
+    afficher_simulateurs,
+    afficher_audit,
+)
+
+from src.features.advanced_tools import (
+    afficher_simulateurs_avances,
+    afficher_analyse_comptable,
+)
+
+page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Assistant IA",
+        "Tableau de bord",
+        "Explorateur CGI",
+        "Simulateurs fiscaux",
+        "Audit fiscal",
+        "Simulateurs avances",
+        "Analyse comptable",
+    ],
+    key="navigation_v2",
+)
+
+pages = {
+    "Tableau de bord": afficher_dashboard,
+    "Explorateur CGI": afficher_explorateur,
+    "Simulateurs fiscaux": afficher_simulateurs,
+    "Audit fiscal": afficher_audit,
+    "Simulateurs avances": afficher_simulateurs_avances,
+    "Analyse comptable": afficher_analyse_comptable,
+}
+
+if page in pages:
+    try:
+        pages[page]()
+    except (OSError, ValueError) as erreur:
+        st.error("Impossible de charger ce module.")
+        LOGGER.exception("Erreur module fiscal")
+    st.stop()
+
+
 initialiser_historique()
 
 st.markdown(

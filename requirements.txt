@@ -13,3 +13,8 @@ rank-bm25
 python-dotenv
 pypdf
 pytest
+pandas
+openpyxl
+reportlab
+plotly
+numpy
