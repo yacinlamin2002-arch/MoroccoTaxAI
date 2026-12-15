@@ -56,8 +56,8 @@ SINGLE_CALL_CONTEXT_CHAR_THRESHOLD = 14000
 SAFE_SINGLE_REQUEST_TOKENS = int(os.getenv("GROQ_SAFE_REQUEST_TOKENS", "6800"))
 MAX_COMPLETION_TOKENS = 2048
 MIN_COMPLETION_TOKENS = 1024
-MAX_SINGLE_ARTICLE_ANALYSIS_TOKENS = 1400
-MAX_SYNTHESIS_COMPLETION_TOKENS = 2048
+MAX_SINGLE_ARTICLE_ANALYSIS_TOKENS = 2400
+MAX_SYNTHESIS_COMPLETION_TOKENS = 3072
 
 MIN_SECONDARY_RELEVANCE = 20.0
 MIN_EXPLICIT_QUERY_SECONDARY_RELEVANCE = MIN_SECONDARY_RELEVANCE
@@ -285,6 +285,9 @@ def _details_erreur_groq(erreur, request_metrics=None):
 
 
 def _categorie_erreur_groq(erreur):
+    if isinstance(erreur, QuotaLocalError):
+        return "local_quota"
+
     code_http = getattr(erreur, "status_code", None)
     message = _sanitiser_message_erreur(
         getattr(erreur, "message", None) or str(erreur)
@@ -317,6 +320,13 @@ def _categorie_erreur_groq(erreur):
 
 
 def _message_utilisateur_erreur_groq(categorie, code_http):
+    if categorie == "local_quota":
+        return (
+            "La limite locale de consommation Groq est atteinte "
+            "ou le budget de la requete est trop important. "
+            "Patientez ou posez une question plus courte."
+        )
+
     if categorie == "payload_too_large":
         return (
             "La requête envoyée à Groq dépasse la taille maximale ou le "
@@ -383,7 +393,18 @@ def _journaliser_erreur_groq(
     categorie,
     request_metrics=None,
 ):
+    if isinstance(erreur, QuotaLocalError):
+        categorie = "local_quota"
+
     details = _details_erreur_groq(erreur, request_metrics=request_metrics)
+
+    if categorie == "local_quota":
+        details["category"] = categorie
+
+    delai = _delai_retry_groq(erreur)
+
+    if delai is not None:
+        details["retry_after_seconds"] = delai
     rapport["error_details"] = details
     rapport["answer"] = _message_utilisateur_erreur_groq(
         categorie,
@@ -1684,10 +1705,15 @@ def _construire_prompt_utilisateur_article_unique(
 ):
     """Construit le prompt dédié à l'analyse intégrale d'un seul article."""
     return (
-        f"QUESTION GLOBALE DE L'UTILISATEUR :\n{question.strip()}\n\n"
+        f"MISSION INDIVIDUELLE : Analyser exclusivement l'Article {numero_article} du CGI 2026.\\n"
+        "Identifier son objet, ses conditions, ses procedures, ses delais, "
+        "ses garanties et ses effets juridiques lorsque le texte les prevoit.\\n"
+        "Ne pas comparer avec les autres articles. "
+        "La comparaison sera effectuee lors de la synthese finale.\\n\\n"
         f"ARTICLE À ANALYSER INTÉGRALEMENT (Article {numero_article} uniquement) :\n"
         f"{bloc_source}\n\n"
         "CONSIGNE D'ANALYSE INDIVIDUELLE :\n"
+        "- Produis une analyse concise, sans repetition, en conservant toutes les dispositions pertinentes.\n"
         f"- Analyse exclusivement le contenu de l'Article {numero_article} ci-dessus en lien avec la question.\n"
         f"- Interdiction absolue d'écrire, citer ou mentionner tout autre numéro d'article que l'Article {numero_article} (y compris les numéros figurant dans les renvois internes du texte).\n"
         "- Pour tout renvoi interne vers une disposition non transmise, reformule l'effet prévu sans écrire son numéro et indique qu'une disposition complémentaire n'a pas été transmise."
@@ -1763,6 +1789,108 @@ def verifier_articles_obligatoires(question, documents):
     ]
 
 
+
+from src.generation.rate_limiter import (
+    GroqRateLimiter,
+    QuotaLocalError,
+)
+
+_GROQ_RATE_LIMITER = GroqRateLimiter(
+    rpm=9,
+    tpm=7200,
+    rpd=90,
+    tpd=180000,
+)
+
+
+
+def _delai_retry_groq(erreur):
+    import math
+
+    if getattr(erreur, "status_code", None) != 429:
+        return None
+
+    response = getattr(erreur, "response", None)
+    headers = getattr(response, "headers", None)
+
+    if headers is None:
+        return None
+
+    valeur = headers.get("retry-after")
+
+    if valeur is None:
+        return None
+
+    try:
+        secondes = float(valeur)
+    except (TypeError, ValueError):
+        return None
+
+    if not math.isfinite(secondes) or secondes < 0:
+        return None
+
+    return max(1.0, secondes)
+
+
+def _appel_groq_regule(client, **parametres):
+    if isinstance(client, Groq):
+        messages = parametres.get("messages") or []
+
+        tokens = 8 * len(messages)
+
+        for message in messages:
+            tokens += _estimer_tokens_texte(
+                str(message.get("content") or "")
+            )
+
+        tokens += int(
+            parametres.get("max_completion_tokens") or 0
+        )
+
+        LOGGER.info(
+            "Groq quota reservation: %d estimated tokens",
+            tokens,
+        )
+
+        _GROQ_RATE_LIMITER.acquire(
+            tokens,
+            max_wait=65,
+        )
+
+        client_regule = client.with_options(max_retries=0)
+
+        try:
+            return client_regule.chat.completions.create(
+                **parametres
+            )
+
+        except APIStatusError as erreur:
+            delai = _delai_retry_groq(erreur)
+
+            if delai is None or delai > 60:
+                raise
+
+            import time
+
+            LOGGER.warning(
+                "Groq HTTP 429: retry after %.1f seconds",
+                delai,
+            )
+
+            time.sleep(delai)
+
+            _GROQ_RATE_LIMITER.acquire(
+                tokens,
+                max_wait=65,
+            )
+
+            return client_regule.chat.completions.create(
+                **parametres
+            )
+
+    return client.chat.completions.create(**parametres)
+
+
 def _appeler_groq_sans_relance_413(
     client,
     model_name,
@@ -1781,8 +1909,15 @@ def _appeler_groq_sans_relance_413(
     }
     options_raisonnement = _construire_parametres_raisonnement(model_name)
 
+    if (
+        str(model_name).startswith("openai/gpt-oss-")
+        and max_completion_tokens > MAX_COMPLETION_TOKENS
+    ):
+        options_raisonnement["reasoning_effort"] = "low"
+
+
     try:
-        return client.chat.completions.create(
+        return _appel_groq_regule(client,
             **parametres_base,
             **options_raisonnement,
         )
@@ -1797,13 +1932,14 @@ def _appeler_groq_sans_relance_413(
             and (
                 "reasoning_format" in message_erreur
                 or "include_reasoning" in message_erreur
+                or "reasoning_effort" in message_erreur
             )
         ):
             LOGGER.warning(
                 "Paramètre de raisonnement non supporté par %s ; appel sans option.",
                 _sanitiser_message_erreur(model_name),
             )
-            return client.chat.completions.create(**parametres_base)
+            return _appel_groq_regule(client, **parametres_base)
         raise
 
 
@@ -1869,6 +2005,46 @@ def _extraire_et_valider_sortie_groq(reponse, articles_autorises):
     }
 
 
+
+def _neutraliser_renvois_individuels(texte, numero):
+    """Prepare une copie du texte pour une analyse isolee."""
+    import re
+
+    autorise = normaliser_reference_article(numero)
+
+    reference = (
+        r"\d+(?:[\s-]+(?:bis|ter|quater|quinquies|"
+        r"sexies|septies|octies|nonies|decies))?"
+    )
+
+    pattern = re.compile(
+        r"\barticles?\s+"
+        + reference
+        + r"(?:\s*(?:,|;|\bet\b|\bou\b)\s*"
+        + reference
+        + r")*",
+        re.IGNORECASE,
+    )
+
+    def remplacer(match):
+        refs = _normaliser_liste_references(
+            extraire_references_articles(match.group(0))
+        )
+
+        if not refs or all(ref == autorise for ref in refs):
+            return match.group(0)
+
+        if autorise in refs:
+            return (
+                f"article {autorise} et disposition(s) "
+                "de renvoi non transmise(s)"
+            )
+
+        return "disposition(s) de renvoi non transmise(s)"
+
+    return pattern.sub(remplacer, texte)
+
+
 def _analyser_article_individuel(
     client,
     modele_actif,
@@ -1882,7 +2058,10 @@ def _analyser_article_individuel(
     """
     numero = normaliser_reference_article(source_info["article_number"])
     metadata = source_info.get("metadata") or {}
-    texte_article = source_info["text"]
+    texte_original = source_info["text"]
+    texte_article = _neutraliser_renvois_individuels(
+        texte_original, numero
+    )
 
     bloc_source = (
         f"\n[SOURCE 1]\n"
@@ -1899,7 +2078,7 @@ def _analyser_article_individuel(
 
     renvois_article = _normaliser_liste_references(
         reference
-        for reference in extraire_references_articles(texte_article)
+        for reference in extraire_references_articles(texte_original)
         if normaliser_reference_article(reference) != numero
     )
 
@@ -1939,6 +2118,69 @@ def _analyser_article_individuel(
     )
 
     validation = _extraire_et_valider_sortie_groq(reponse, [numero])
+
+    # Une seule relance corrective en cas de references interdites.
+    if (
+        not validation["ok"]
+        and "articles dont le texte" in str(
+            validation.get("error_message", "")
+        ).casefold()
+    ):
+        print(f"Relance corrective : Article {numero}")
+
+        consigne_corrective = (
+            f"\n\nCONTRAINTE IMPERATIVE : seul l'Article {numero} "
+            "peut etre cite par son numero. "
+            "Le texte contient des renvois vers des dispositions "
+            "dont le contenu integral n'est pas fourni. "
+            "Ne reproduis aucun numero de ces dispositions. "
+            "Remplace ces renvois par une formulation descriptive "
+            "telle que : disposition de renvoi non transmise. "
+            "Conserve les conditions, les delais, les garanties "
+            "et les effets juridiques directement etablis "
+            "par le texte fourni. "
+            "Ne complete pas les informations manquantes. "
+            "Produis une analyse concise et autonome."
+        )
+
+        messages_correctifs = [
+            {
+                "role": "system",
+                "content": prompt_systeme + consigne_corrective,
+            },
+            {
+                "role": "user",
+                "content": prompt_utilisateur,
+            },
+        ]
+
+        budget_correctif = _calculer_budget_completion_adapte(
+            messages_correctifs,
+            plafond_souhaite=MAX_SINGLE_ARTICLE_ANALYSIS_TOKENS,
+            plancher=900,
+        )
+
+        metriques_correctives = _diagnostic_taille_requete(
+            messages=messages_correctifs,
+            model_name=modele_actif,
+            max_completion_tokens=budget_correctif,
+            etape=f"article_retry_{index_appel}_art_{numero}",
+            articles_cibles=[numero],
+        )
+
+        reponse = _appeler_groq_sans_relance_413(
+            client,
+            modele_actif,
+            messages_correctifs,
+            max_completion_tokens=budget_correctif,
+        )
+
+        metriques["corrective_retry"] = metriques_correctives
+
+        validation = _extraire_et_valider_sortie_groq(
+            reponse, [numero]
+        )
+
     if not validation["ok"]:
         return {
             "ok": False,

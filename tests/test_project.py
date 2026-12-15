@@ -2045,7 +2045,24 @@ def test_generation_simulee_transmet_le_contexte_et_le_prompt_210_212(monkeypatc
         system_prompt = appel["messages"][0]["content"]
         user_prompt = appel["messages"][1]["content"]
 
-        assert documents[numero]["text"] in user_prompt
+        from src.generation.answer_generator import (
+            _neutraliser_renvois_individuels,
+            _references_non_autorisees,
+        )
+
+        texte_original = documents[numero]["text"]
+
+        texte_prepare = _neutraliser_renvois_individuels(
+            texte_original, numero
+        )
+
+        assert texte_prepare in user_prompt
+
+        assert not _references_non_autorisees(
+            texte_prepare, [numero]
+        )
+
+        assert documents[numero]["text"] == texte_original
 
         references = set(
             extraire_references_articles(system_prompt)

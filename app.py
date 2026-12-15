@@ -127,6 +127,13 @@ def afficher_sources_ecartees(sources):
             st.caption(source["reason"])
 
 
+from src.features.response_cache import (
+    cle_cache,
+    lire_cache,
+    enregistrer_cache,
+)
+
+
 def traiter_question(question):
     question = question.strip()
     if not question:
@@ -147,8 +154,26 @@ def traiter_question(question):
             "sources_excluded": [],
         }
 
-        api_key, _ = charger_configuration_groq()
-        if not api_key:
+        api_key, modele = charger_configuration_groq()
+
+        cache = st.session_state.setdefault("response_cache", {})
+        cle = None
+        entree_cache = None
+
+        try:
+            cle = cle_cache(question, modele)
+            entree_cache = lire_cache(cache, cle)
+        except OSError:
+            LOGGER.warning("Cache documentaire indisponible.")
+
+        if entree_cache is not None:
+            resultat_generation = entree_cache["resultat"]
+            documents = entree_cache["documents"]
+
+            st.caption("Reponse retrouvee dans le cache de session.")
+            st.markdown(resultat_generation["answer"])
+
+        elif not api_key:
             resultat_generation["answer"] = (
                 "La clé GROQ_API_KEY n'est pas configurée. "
                 "Ajoutez-la dans le fichier .env."
@@ -198,6 +223,15 @@ def traiter_question(question):
                     st.warning(reponse)
                 else:
                     st.markdown(reponse)
+
+                    if cle is not None:
+                        enregistrer_cache(
+                            cache,
+                            cle,
+                            resultat_generation,
+                            documents,
+                        )
+
             elif not resultat_generation["answer"]:
                 resultat_generation["answer"] = (
                     "Aucune source juridique pertinente n'a été retrouvée."
