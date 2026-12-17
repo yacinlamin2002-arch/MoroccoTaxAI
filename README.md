@@ -1,237 +1,266 @@
-# MoroccoTaxAI
+﻿# MoroccoTaxAI V2.0
 
-Assistant conversationnel expérimental qui recherche des dispositions dans le
-Code général des impôts (CGI) marocain, édition 2026, puis construit une réponse
-à partir des passages retrouvés. La génération utilise le SDK officiel Groq
-pour envoyer le contexte sélectionné à un modèle disponible sur GroqCloud.
+### Assistant intelligent en fiscalité marocaine — CGI 2026
 
-## Présentation du projet
+![Version](https://img.shields.io/badge/Version-2.0-blue)
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python)
+![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?logo=streamlit&logoColor=white)
+![RAG](https://img.shields.io/badge/Architecture-RAG-green)
+![Tests](https://img.shields.io/badge/Tests-197_passed-success)
+![CGI](https://img.shields.io/badge/CGI-2026-orange)
 
-MoroccoTaxAI est un prototype académique de système de questions-réponses
-juridiques fondé sur la génération augmentée par récupération (RAG,
-*Retrieval-Augmented Generation*).
+## 1. Présentation
 
-La consultation manuelle d'un code fiscal volumineux peut rendre difficile la
-localisation rapide des articles utiles à une question. Le projet vise à
-explorer comment une recherche lexicale et une recherche vectorielle peuvent
-retrouver des passages du CGI, puis fournir à un modèle de langage un contexte
-documentaire limité et traçable.
+MoroccoTaxAI est une application académique d'intelligence artificielle
+spécialisée dans la fiscalité marocaine et l'exploitation du Code
+général des impôts (CGI), édition 2026.
 
-- **Objectif :** produire des réponses en français appuyées sur les articles
-  retrouvés dans le corpus indexé.
-- **Public visé :** étudiants, enseignants et personnes souhaitant explorer le
-  CGI dans un cadre pédagogique.
-- **Contexte :** projet académique destiné à être présenté à l'ENCG.
-- **Périmètre documentaire :** le corpus applicatif est limité au CGI marocain
-  2026 préparé par le projet. Il ne comprend pas de corpus fiscal externe.
+Le projet repose sur une architecture RAG (Retrieval-Augmented
+Generation) combinant recherche documentaire hybride et intelligence
+artificielle générative.
 
-Le découpage actuel cible les articles des trois livres principaux et s'arrête
-aux marqueurs des dispositions transitoires ou des annexes. La présence d'un
-PDF dans le dépôt ne constitue pas, à elle seule, une vérification de sa
-provenance officielle ni de son exhaustivité.
+La version 2.0 enrichit l'assistant conversationnel avec des outils
+de simulation fiscale, d'analyse comptable, de diagnostic et
+d'exportation de rapports.
 
-## Fonctionnalités disponibles
+## 2. Contexte académique
 
-- Saisie de questions en français dans une interface Streamlit.
-- Recherche lexicale BM25 et recherche vectorielle FAISS, fusionnées dans le
-  moteur principal.
-- Recherche de références explicites à des articles, y compris plusieurs
-  références et des suffixes tels que *bis*, *ter* ou *quater*.
-- Correspondances conceptuelles codées pour certaines formulations et certains
-  articles.
-- Sélection de passages attribués au CGI 2026 avant leur transmission au
-  générateur.
-- Génération avec Groq via l'API Chat Completions, avec des consignes de
-  prudence et de citation.
-- Affichage séparé des articles récupérés, transmis au modèle et écartés.
-- Historique des 20 questions récentes dans l'état de session Streamlit; cet
-  historique n'est pas une persistance en base de données.
-- Messages pour les sources insuffisantes, les articles obligatoires absents,
-  les erreurs de chargement et les erreurs de génération.
+- Auteur : Yacin Ait Lhaj Lamine
+- Établissement : ENCG Agadir
+- Filière : Audit et Contrôle de Gestion (ACG)
+- Module : Audit fiscal
+- Année universitaire : 2026-2027
+- Nature : Projet académique
 
-Ces fonctionnalités ne garantissent pas que chaque résultat de recherche soit
-juridiquement pertinent ni que chaque réponse générée soit correcte.
+## 3. Objectifs
 
-## Architecture
+- Faciliter la consultation du CGI marocain 2026.
+- Accélérer la recherche des dispositions fiscales pertinentes.
+- Produire des réponses documentées et traçables.
+- Faciliter les simulations fiscales.
+- Accompagner les travaux pédagogiques d'audit fiscal.
+- Explorer les applications de l'intelligence artificielle
+  dans les métiers de l'audit et de la fiscalité.
 
-### Étapes du traitement
+## 4. Fonctionnalités
 
-1. **Extraction du document.** `src/ingestion/pdf_parser.py` envoie
-   `data/raw/CGI_2026.pdf` à LlamaCloud Parse et écrit le résultat Markdown dans
-   `data/processed/CGI_2026.md`. Cette étape est distincte du pipeline de
-   construction décrit plus bas.
-2. **Découpage juridique.** `src/chunking/chunker.py` repère les trois livres
-   principaux et leurs titres d'articles; le contenu de chaque article devient
-   un chunk.
-3. **Métadonnées.** Les chunks enregistrent notamment leur numéro et titre
-   d'article, leur livre, leur texte, leur édition, leur fichier source, leur
-   identifiant et leurs lignes de début et de fin.
-4. **Embeddings.** `src/embeddings/build_vector_store.py` utilise le modèle
-   `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, via les
-   intégrations Hugging Face de LangChain, sur CPU.
-5. **Index vectoriel.** Les documents sont écrits dans l'index FAISS situé sous
-   `vector_store/cgi_2026/`.
-6. **Recherche lexicale.** À l'initialisation du moteur, BM25 est construit en
-   mémoire à partir des chunks; il n'est pas chargé depuis un index BM25
-   persistant.
-7. **Recherche hybride.** Le moteur interroge BM25 et FAISS, puis combine leurs
-   résultats.
-8. **Fusion RRF.** La Reciprocal Rank Fusion additionne les contributions de
-   classement des deux recherches. Le moteur utilise `RRF_K = 60`, jusqu'à 25
-   candidats de chaque recherche et une sélection standard de 8 résultats;
-   les articles explicitement demandés ou requis par les règles conceptuelles
-   peuvent être conservés au-delà de cette limite.
-9. **Construction du contexte.** Le générateur filtre les documents selon
-   l'édition 2026 et le fichier source attendus, retire les doublons, vérifie
-   les articles obligatoires et construit un contexte plafonné à 30 000
-   caractères. Il bloque la génération lorsque des articles obligatoires sont
-   absents, incomplets ou ne peuvent être inclus intégralement.
-10. **Génération.** Le contexte et la question sont envoyés au modèle Groq
-    configuré dans `src/generation/answer_generator.py`. Le prompt demande de
-    ne pas compléter les dispositions avec des connaissances externes et
-    d'associer les affirmations importantes aux références disponibles.
-11. **Présentation.** L'application affiche la réponse, les sources et, le cas
-    échéant, les articles écartés ou les erreurs.
+| Module | Description |
+|---|---|
+| Assistant IA | Questions-réponses fondées sur le corpus fiscal |
+| Tableau de bord | Présentation des ressources documentaires |
+| Bibliothèque CGI | Consultation et recherche des articles |
+| Calculs rapides | Calculs fiscaux simplifiés |
+| Diagnostic fiscal | Questionnaire d'autoévaluation |
+| Simulations fiscales | Estimations IS, IR, TVA et cotisation minimale |
+| Analyse comptable | Contrôles de journaux CSV et Excel |
+| Export PDF | Export des consultations et rapports |
+| Cache de session | Réutilisation des réponses acceptées |
+| Gestion des quotas | Régulation locale des appels Groq |
 
-```text
-PDF CGI 2026
-    └─ LlamaCloud Parse ─> CGI_2026.md
-          └─ chunker ─> cgi_chunks.jsonl
-                ├─ BM25 (construit en mémoire)
-                └─ Sentence Transformers ─> FAISS
-                       └─ recherche hybride + RRF
-                             └─ sélection et contrôle du contexte
-                                   └─ Groq Chat Completions
-                                         └─ réponse et sources dans Streamlit
+Les simulations reposent sur les paramètres renseignés par
+l'utilisateur et ne constituent pas une liquidation fiscale officielle.
+
+## 5. Architecture technique
+
+```mermaid
+flowchart TD
+    A[PDF CGI 2026] --> B[LlamaCloud Parse]
+    B --> C[Document Markdown]
+    C --> D[Découpage juridique]
+    D --> E[Corpus JSONL]
+    E --> F[Recherche BM25]
+    E --> G[Embeddings multilingues]
+    G --> H[Index FAISS]
+    F --> I[Fusion RRF]
+    H --> I
+    I --> J[Sélection du contexte]
+    J --> K[Groq GPT-OSS 120B]
+    K --> L[Validation des références]
+    L --> M[Interface Streamlit]
+    M --> N[Export PDF]
 ```
 
-### Technologies
+### Recherche hybride
 
-| Technologie | Rôle observé dans le projet |
+Le moteur combine :
+
+- BM25 pour la recherche lexicale.
+- FAISS pour la recherche vectorielle.
+- Reciprocal Rank Fusion (RRF) pour fusionner les classements.
+- Détection des références explicites aux articles.
+- Correspondances conceptuelles fiscales.
+- Sélection et contrôle du contexte documentaire.
+
+### Paramètres documentaires
+
+| Paramètre | Valeur de référence |
 |---|---|
-| Python | Langage de l'application, du pipeline et des tests. Aucune version minimale n'est déclarée. |
-| Streamlit | Interface web, état de session, formulaire et affichage des sources. |
-| GroqCloud API | Fournisseur distant de génération des réponses. |
-| Groq Python SDK (`groq`) | Client officiel utilisé pour créer les complétions de chat. |
-| OpenAI GPT-OSS 120B (`openai/gpt-oss-120b`) | Modèle Groq par défaut, actuellement listé dans la documentation comme modèle de production avec génération de texte et capacités multilingues. `GROQ_MODEL` permet de le remplacer. |
-| FAISS | Index et recherche vectorielle persistants. |
-| `rank-bm25` | Recherche lexicale BM25. |
-| RRF | Fusion des classements BM25 et FAISS, implémentée dans le moteur du projet. |
-| Sentence Transformers | Production des vecteurs avec `paraphrase-multilingual-MiniLM-L12-v2`. |
-| LangChain | Objets documents, embeddings Hugging Face et intégration du magasin FAISS. |
-| LlamaCloud | Extraction distante du PDF uniquement; cette opération requiert une clé LlamaCloud et transmet le PDF au service. |
-| Pytest | Tests unitaires et tests Streamlit avec `AppTest`. |
+| Corpus | CGI marocain 2026 |
+| Chunks locaux | 372 |
+| RRF_K | 60 |
+| Candidats BM25 | 25 |
+| Candidats FAISS | 25 |
+| Résultats standard | 8 |
+| Budget maximal du contexte | 30 000 caractères |
+| Modèle d'embeddings | paraphrase-multilingual-MiniLM-L12-v2 |
+| Modèle génératif par défaut | openai/gpt-oss-120b |
 
-Les dépendances de `requirements.txt` ne sont pas épinglées. L'environnement
-local observé lors de la rédaction utilisait Streamlit 1.68.0; cette version
-n'est pas imposée par le fichier des dépendances.
+## 6. Technologies utilisées
 
-## Installation sous Windows
+| Technologie | Utilisation |
+|---|---|
+| Python | Développement |
+| Streamlit | Interface web |
+| GroqCloud | Génération des réponses |
+| GPT-OSS 120B | Modèle de langage par défaut |
+| LlamaCloud | Extraction du PDF |
+| LangChain | Intégration documentaire |
+| Sentence Transformers | Embeddings multilingues |
+| FAISS | Recherche vectorielle |
+| Rank-BM25 | Recherche lexicale |
+| Pandas | Traitement des données |
+| NumPy | Calcul numérique |
+| OpenPyXL | Lecture des fichiers Excel |
+| Plotly | Visualisation |
+| ReportLab | Génération PDF |
+| Pytest | Tests automatisés |
 
-Dans PowerShell, depuis le dossier où vous souhaitez cloner le dépôt :
+## 7. Structure du projet
+
+```text
+MoroccoTaxAI/
+├── app.py
+├── streamlit_app.py
+├── run_pipeline.py
+├── requirements.txt
+├── .env.example
+├── .streamlit/
+│   └── config.toml
+├── data/
+│   ├── raw/
+│   │   └── CGI_2026.pdf
+│   └── processed/
+│       ├── CGI_2026.md
+│       ├── cgi_chunks.jsonl
+│       └── articles_inventory.txt
+├── vector_store/
+│   └── cgi_2026/
+│       └── index.faiss
+├── src/
+│   ├── ingestion/
+│   ├── chunking/
+│   ├── embeddings/
+│   ├── retrieval/
+│   │   ├── article_reference.py
+│   │   ├── concept_mapping.py
+│   │   ├── bm25_search.py
+│   │   ├── faiss_store.py
+│   │   └── hybrid_search.py
+│   ├── generation/
+│   │   ├── answer_generator.py
+│   │   └── rate_limiter.py
+│   └── features/
+│       ├── fiscal_tools.py
+│       ├── advanced_tools.py
+│       ├── response_cache.py
+│       ├── conversation_export.py
+│       └── ui_style.py
+├── tests/
+└── README.md
+```
+
+Les dossiers de données dérivées et d'index vectoriel sont
+générés localement et ne sont pas suivis par Git.
+
+## 8. Installation sous Windows
 
 ```powershell
 git clone https://github.com/yacinlamin2002-arch/MoroccoTaxAI.git
-Set-Location MoroccoTaxAI
-
+cd MoroccoTaxAI
 py -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-
-if (-not (Test-Path .env)) {
-    Copy-Item .env.example .env
-}
+Copy-Item .env.example .env
 notepad .env
 ```
 
-Le dépôt ne fixe pas de version Python minimale ou maximale. L'utilisation de
-`py -m venv` dépend de la version Python installée et sélectionnée par le
-Python Launcher. Si l'activation PowerShell est indisponible, utilisez
-directement `.\venv\Scripts\python.exe` dans les commandes ci-dessous.
+Les dépendances ne sont pas épinglées à des versions précises.
+Leur compatibilité doit être vérifiée selon l'environnement Python.
 
-### Variables d'environnement de l'implémentation actuelle
+## 9. Configuration des API
 
-Le modèle de configuration fourni est `.env.example`. Pour le code présent,
-les noms utilisés sont :
+Configurer le fichier `.env` :
 
-| Variable | Utilisation |
+```dotenv
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-120b
+LLAMA_CLOUD_API_KEY=your_llamacloud_api_key
+```
+
+- Groq : https://console.groq.com/keys
+- LlamaCloud : https://cloud.llamaindex.ai/
+
+La clé Groq est nécessaire à la génération des réponses.
+La clé LlamaCloud est nécessaire uniquement à l'extraction du PDF.
+
+Ne jamais publier les véritables clés API sur GitHub.
+
+## 10. Préparation du corpus
+
+Après un nouveau clonage, les données dérivées doivent être
+préparées avant le lancement de l'assistant.
+
+Extraction du PDF si le Markdown n'existe pas :
+
+```powershell
+python -m src.ingestion.pdf_parser
+```
+
+Cette opération transmet le PDF à LlamaCloud et peut consommer
+le quota du service.
+
+Construction du corpus et de l'index FAISS :
+
+```powershell
+python run_pipeline.py
+```
+
+Le pipeline régénère les artefacts documentaires locaux.
+Il ne doit pas être relancé inutilement si les fichiers sont
+déjà disponibles et valides.
+
+## 11. Lancement
+
+```powershell
+.\venv\Scripts\Activate.ps1
+python -m streamlit run app.py
+```
+
+Adresse locale :
+
+http://localhost:8501
+
+## 12. Exemples de questions
+
+- Quel est le taux normal de l'impôt sur les sociétés ?
+- Quel est le barème de l'impôt sur le revenu ?
+- Quel est l'objet de l'article 212 du CGI ?
+- Quel est le taux normal de la TVA ?
+- Qu'est-ce que le droit de contrôle fiscal ?
+
+## 13. Tests et validation
+
+Dernière validation locale enregistrée après intégration
+de l'export PDF :
+
+| Indicateur | Résultat |
 |---|---|
-| `GROQ_API_KEY` | Nécessaire pour créer le client Groq. |
-| `GROQ_MODEL` | Facultative; identifiant par défaut : `openai/gpt-oss-120b`. |
-| `LLAMA_CLOUD_API_KEY` | Nécessaire uniquement pour lancer l'extraction distante du PDF. |
+| Tests réussis | 197 |
+| Tests échoués | 0 |
+| Avertissements | 18 |
+| Durée | 42,25 secondes |
 
-Utilisez l'identifiant API exact dans `GROQ_MODEL`, et non le nom d'affichage.
-`openai/gpt-oss-120b` figure dans la
-[liste officielle des modèles Groq](https://console.groq.com/docs/models) et
-dans la documentation [GPT-OSS 120B](https://console.groq.com/docs/model/openai/gpt-oss-120b)
-consultées le 7 décembre 2026. La disponibilité effective pour une clé ou un
-compte donné n'a pas été vérifiée par un appel API.
-
-Le fichier `.env` est exclu par `.gitignore`. Gardez-y vos secrets localement
-et ne le publiez pas, ne le commitez pas et ne copiez jamais sa valeur dans le
-README ou dans les journaux.
-
-## Préparation du corpus et construction des index
-
-Le PDF attendu se trouve à `data/raw/CGI_2026.pdf`. Il est présent dans l'état
-du dépôt audité. Le processus d'extraction lit ce fichier et produit
-`data/processed/CGI_2026.md` :
-
-```powershell
-.\venv\Scripts\python.exe -m src.ingestion.pdf_parser
-```
-
-Cette commande appelle réellement LlamaCloud, nécessite `LLAMA_CLOUD_API_KEY`
-et téléverse le PDF pour traitement. Elle n'est pas appelée par
-`run_pipeline.py`. Si le Markdown extrait existe déjà et est contrôlé, il n'est
-pas nécessaire de relancer cette extraction.
-
-Une fois le Markdown disponible, le pipeline de construction peut être lancé :
-
-```powershell
-.\venv\Scripts\python.exe run_pipeline.py
-```
-
-`run_pipeline.py` exécute successivement le découpage et la construction de
-l'index FAISS. Il ne télécharge pas le PDF et ne lance pas LlamaCloud. La
-construction de l'index n'appelle pas le fournisseur de génération. Le modèle
-d'embeddings doit être disponible localement ou téléchargeable par Hugging Face.
-
-**Attention :** cette commande régénère et remplace les artefacts de
-`data/processed/` et `vector_store/cgi_2026/`. Ne l'exécutez que si vous
-souhaitez réellement reconstruire ces fichiers. Dans le dépôt audité,
-`data/processed/` et `vector_store/` sont ignorés par Git; après un clonage,
-ces données dérivées doivent donc être préparées localement. Le corpus local
-reconstruit contient 372 chunks.
-
-L'application charge le fichier natif `index.faiss` et reconstruit le docstore
-en mémoire à partir des chunks validés. Les constructions récentes écrivent
-uniquement cet index natif; un éventuel fichier `index.pkl` hérité est ignoré.
-
-## Lancement de l'application
-
-Depuis la racine du dépôt :
-
-```powershell
-.\venv\Scripts\python.exe -m streamlit run app.py
-```
-
-`streamlit_app.py` reste un point d'entrée de compatibilité qui résout `app.py`
-à partir de son propre emplacement, indépendamment du répertoire courant. Il
-peut être lancé ainsi :
-
-```powershell
-.\venv\Scripts\python.exe -m streamlit run streamlit_app.py
-```
-
-L'application met le système RAG en cache via `st.cache_resource`. La
-génération est conditionnée à la présence de `GROQ_API_KEY`; sans cette
-variable, elle affiche un message de configuration au lieu d'appeler le
-générateur.
-
-## Tests et diagnostics
-
-Lancer la suite Pytest depuis la racine :
+Exécution hors ligne des tests :
 
 ```powershell
 $env:PYTHON_DOTENV_DISABLED = "1"
@@ -241,128 +270,66 @@ $env:LLAMA_CLOUD_API_KEY = ""
 $env:MOROCCOTAXAI_ALLOW_GROQ_DIAGNOSTIC = ""
 $env:HF_HUB_OFFLINE = "1"
 $env:TRANSFORMERS_OFFLINE = "1"
-.\venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+
+python -m pytest -q -p no:cacheprovider
 ```
 
-Le dépôt contient des tests de normalisation des références, de sélection de
-sources, de fusion RRF, de construction du contexte, de gestion des erreurs
-Groq simulées et de l'interface Streamlit. Le test de l'historique duplique
-deux questions et vérifie notamment les clés `history_0` et `history_1`.
+Les tests nécessitant le corpus et les embeddings supposent
+que les ressources locales ont été préparées.
 
-La suite comprend 20 cas paramétrés de recherche réelle sur le corpus et FAISS.
-Les artefacts locaux et le modèle d'embeddings doivent être disponibles.
-Les diagnostics racine `test_contexte.py`, `test_sources.py` et
-`test_signature.py` sont protégés par un point d'entrée explicite : leur
-import pendant la collecte Pytest ne lance pas de recherche.
+Les tests automatisés ne constituent pas une certification
+juridique ni une validation exhaustive des réponses réelles.
 
-**Validation locale du 7 décembre 2026 :** `146 passed` en 53,09 secondes,
-avec 18 avertissements. La suite a été exécutée avec les variables Groq et
-LlamaCloud neutralisées, les diagnostics distants désactivés et les accès
-Hugging Face hors ligne. Les tests Groq utilisent des clients factices; aucun
-appel Groq réel n'a été effectué.
+## 14. Sécurité et confidentialité
 
-Les scripts `test_extraction.py`, `test_contexte.py`, `test_sources.py` et
-`src/retrieval/test_retrieval.py` sont des diagnostics locaux qui peuvent
-charger les chunks, le modèle d'embeddings ou FAISS lorsqu'ils sont lancés
-explicitement. `test_generation.py`, `src/generation/test_groq.py` et
-`src/generation/integration_check.py` nécessitent
-`MOROCCOTAXAI_ALLOW_GROQ_DIAGNOSTIC=1` avant tout appel à Groq.
+- Clés API stockées hors du code source.
+- Filtrage documentaire selon l'édition du CGI.
+- Contrôle des références citées par le modèle.
+- Blocage de certaines réponses non conformes.
+- Cache limité à la session utilisateur.
+- Régulation locale de la consommation Groq.
+- Chargement de l'index FAISS natif.
 
-## Structure du projet
+Les questions et les extraits documentaires sélectionnés
+sont transmis à Groq lors de la génération.
 
-```text
-MoroccoTaxAI/
-├── app.py
-├── streamlit_app.py
-├── run_pipeline.py
-├── diagnostic_articles.py
-├── requirements.txt
-├── .env.example
-├── data/
-│   ├── raw/
-│   │   └── CGI_2026.pdf
-│   └── processed/                 # Généré localement, ignoré par Git
-│       ├── CGI_2026.md
-│       ├── cgi_chunks.jsonl
-│       └── articles_inventory.txt
-├── vector_store/                  # Index local, ignoré par Git
-│   └── cgi_2026/
-│       ├── index.faiss
-│       └── index.pkl                 # Héritage éventuel, non chargé
-├── src/
-│   ├── ingestion/
-│   │   └── pdf_parser.py
-│   ├── chunking/
-│   │   └── chunker.py
-│   ├── embeddings/
-│   │   └── build_vector_store.py
-│   ├── retrieval/
-│   │   ├── article_reference.py
-│   │   ├── bm25_search.py
-│   │   ├── concept_mapping.py
-│   │   ├── hybrid_search.py
-│   │   ├── inspect_articles.py
-│   │   └── test_retrieval.py
-│   └── generation/
-│       ├── answer_generator.py
-│       ├── integration_check.py
-│       └── test_groq.py
-├── tests/
-│   ├── test_project.py
-│   └── test_streamlit_app.py
-├── test_*.py                       # Scripts de diagnostic à la racine
-└── README.md
-```
+Éviter de transmettre des données personnelles, fiscales
+ou comptables confidentielles à l'assistant distant.
 
-Il n'existe pas de dossier `src/extraction/` dans la version examinée :
-l'extraction est implémentée dans `src/ingestion/`. Les fichiers générés
-indiqués sous `data/processed/` et `vector_store/` sont présents dans le
-workspace audité, mais ne sont pas suivis par Git selon `.gitignore`.
+## 15. Limites du projet
 
-## Fiabilité, sécurité et limites
+- Corpus limité au CGI 2026 préparé localement.
+- Couverture non exhaustive des annexes et dispositions transitoires.
+- Provenance et exhaustivité du PDF non certifiées par l'application.
+- Dépendance à la disponibilité et aux quotas de Groq.
+- Possibilité d'erreurs de récupération ou de génération.
+- Certaines questions complexes portant sur plusieurs articles
+  peuvent être bloquées par le contrôle des références.
+- Simulations fiscales simplifiées et non exhaustives.
+- Déploiement public non confirmé.
+- Compatibilité des dépendances à vérifier selon l'environnement.
 
-- Les documents fournis au générateur sont filtrés selon les métadonnées
-  `source_file=CGI_2026.pdf` et `edition_year=2026`. Le périmètre repose sur
-  les fichiers locaux préparés; le dépôt ne certifie pas la provenance
-  officielle du PDF.
-- Le corpus découpé vise les articles des livres principaux et ne doit pas
-  être interprété comme couvrant automatiquement toutes les annexes ou toutes
-  les dispositions transitoires.
-- La recherche peut retourner des passages incomplets, indirects ou hors sujet.
-  BM25 mesure notamment un recoupement lexical; ce score ne constitue pas une
-  validation juridique.
-- Le contrôle de contexte peut refuser un article obligatoire plutôt que de
-  l'envoyer tronqué. Dans le snapshot audité, certains articles dépassent le
-  budget de 30 000 caractères; les requêtes correspondantes peuvent être
-  bloquées.
-- Le contrôle de complétude présente une limite connue pour « Article
-  premier » : les références numériques citées dans son texte peuvent être
-  confondues avec son propre numéro et faire rejeter la source comme
-  incomplète.
-- Les consignes du prompt réduisent certaines dérives, mais ne garantissent ni
-  l'absence d'erreurs du modèle ni l'exactitude des citations. Vérifiez chaque
-  référence et chaque règle dans le document officiel applicable.
-- Une réponse générée est une aide documentaire et ne constitue pas un avis
-  juridique ou fiscal officiel.
-- La génération dépend de GroqCloud et de l'accès au modèle configuré.
-  Les tests automatisés simulent le fournisseur; ils ne garantissent pas la
-  validité de la clé, les quotas ou la disponibilité du modèle pour un compte
-  donné.
+MoroccoTaxAI constitue un outil pédagogique d'aide à la
+recherche fiscale. Il ne remplace ni le CGI officiel,
+ni un expert-comptable, ni un conseiller fiscal.
 
-## Captures d'écran
+## 16. Perspectives
 
-Aucune capture n'est fournie dans le dépôt à la date de rédaction. Emplacements
-à compléter après réalisation des captures :
+- Amélioration de la validation des réponses multi-articles.
+- Évaluation juridique approfondie des réponses.
+- Actualisation du corpus lors des nouvelles éditions du CGI.
+- Optimisation des performances et de la consommation API.
+- Déploiement web après validation technique.
 
-1. **Page d'accueil de MoroccoTaxAI** — capture à ajouter.
-2. **Saisie d'une question** — capture à ajouter.
-3. **Exemple de réponse générée** — capture à ajouter.
-4. **Références aux articles du CGI** — capture à ajouter.
+## 17. Auteur
 
-## Auteur et contexte académique
+**Yacin Ait Lhaj Lamine**
 
-**Auteur :** à renseigner par le propriétaire du dépôt.
+Étudiant en Audit et Contrôle de Gestion — ENCG Agadir.
 
-**Contexte :** projet académique MoroccoTaxAI destiné à une présentation à
-l'ENCG. Aucun nom de professeur, diplôme, résultat académique ou partenariat
-n'est indiqué ici faute d'information vérifiée.
+Projet académique associant fiscalité marocaine, audit,
+intelligence artificielle et recherche documentaire.
+
+---
+
+**MoroccoTaxAI V2.0 — CGI 2026**
